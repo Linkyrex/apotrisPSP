@@ -1446,7 +1446,13 @@ bool GameScene::control() {
         game->keyRight(0);
     }
 
-    if (((key_is_down(KEY_L) && key_is_down(KEY_R)) || key_is_down(m.reset)) &&
+    if ((
+#ifdef PSP
+         pspRestartCombo()
+#else
+         (key_is_down(KEY_L) && key_is_down(KEY_R))
+#endif
+         || key_is_down(m.reset)) &&
         !(game->gameMode == BATTLE || game->gameMode == MASTER ||
           game->gameMode == DEATH) &&
         !eventPauseTimer) {
@@ -1467,6 +1473,15 @@ bool GameScene::control() {
     }
 
     if (savefile->settings.diagonalType == 1 || game->rotationSystem == ARS) {
+#ifdef PSP
+        // A drop held on a direction resumes once the sideways one is let go.
+        if (key_released(k.moveRight) || key_released(k.moveLeft)) {
+            if (key_is_down(k.hardDrop))
+                game->keyDrop(1);
+            else if (key_is_down(k.softDrop))
+                game->keyDown(1);
+        }
+#else
         if (key_released(KEY_RIGHT) || key_released(KEY_LEFT)) {
             if (key_is_down(KEY_UP)) {
                 Function f = getActionFromKey(KEY_UP);
@@ -1476,6 +1491,7 @@ bool GameScene::control() {
                 (game->*f.gameFunction)(1);
             }
         }
+#endif
     }
 
     return false;
@@ -3050,6 +3066,12 @@ bool checkDiagonal(uint32_t key) {
         (key_is_down(splitKey(KEY_LEFT)) || key_is_down(splitKey(KEY_RIGHT))));
 #endif // PC
 
+#ifdef PSP
+    constexpr uint32_t kVertical = KEY_UP | KEY_DOWN;
+    const GameKeys& keys = savefile->settings.keys;
+    return key != (uint32_t)UNBOUND && (key & kVertical) &&
+           (key_is_down(keys.moveLeft) || key_is_down(keys.moveRight));
+#endif
     return ((key == (KEY_DOWN) || key == (KEY_UP)) &&
             (key_is_down(KEY_LEFT) || key_is_down(KEY_RIGHT)));
 }

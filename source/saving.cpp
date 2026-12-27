@@ -302,7 +302,8 @@ GameKeys getDefaultGameKeys() {
     };
 
 #ifdef PSP
-    k.rotateCCW = KEY_SQUARE; // Circle stays "back"
+    k.rotateCW = KEY_A | KEY_B;
+    k.rotateCCW = KEY_SQUARE | KEY_TRIANGLE;
 #endif
 #if defined(GBA) || defined(N3DS) || defined(PSP)
     k.hold |= KEY_L;
@@ -416,7 +417,11 @@ void setDefaults(Save* save, int depth) {
         save->settings.noDiagonals = false;
         save->settings.cycleSongs = 1; // CYCLE
         save->settings.dropProtectionFrames = 8;
+#ifdef PSP
+        save->settings.abHold = false; // Cross and Circle turn the same way
+#else
         save->settings.abHold = true;
+#endif
         save->settings.resetHoldType = false;
 
         memset32_fast(savefile->boards.blitz, 0, sizeof(EntryBoard) * 2 / 4);

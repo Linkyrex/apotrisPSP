@@ -38,6 +38,7 @@ struct Config {
     uint8_t ownMenu;     // the player has made own menu colours
     uint8_t menuColours[kMenuSlots][3];
     uint8_t background;  // what moves behind the game and the menus
+    uint8_t stickOff;    // the analog stick is ignored
 };
 
 Config& config();

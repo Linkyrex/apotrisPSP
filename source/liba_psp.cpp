@@ -117,11 +117,13 @@ void key_poll() {
     SceCtrlData pad{};
     sceCtrlPeekBufferPositive(&pad, 1);
     currentKeys = translateButtons(pad.Buttons);
-    // The analog stick moves like the D-pad.
-    if (pad.Lx < 128 - 80) currentKeys |= KEY_LEFT;
-    if (pad.Lx > 128 + 80) currentKeys |= KEY_RIGHT;
-    if (pad.Ly < 128 - 96) currentKeys |= KEY_UP;
-    if (pad.Ly > 128 + 80) currentKeys |= KEY_DOWN;
+    // The analog stick presses the D-pad directions, unless switched off.
+    if (!psp::config().stickOff) {
+        if (pad.Lx < 128 - 80) currentKeys |= KEY_LEFT;
+        if (pad.Lx > 128 + 80) currentKeys |= KEY_RIGHT;
+        if (pad.Ly < 128 - 96) currentKeys |= KEY_UP;
+        if (pad.Ly > 128 + 80) currentKeys |= KEY_DOWN;
+    }
 
     SDL_Event event;
     while (SDL_PollEvent(&event)) {
@@ -130,6 +132,16 @@ void key_poll() {
 }
 
 // As on the GBA, a mask with several buttons means any of them.
+bool pspRestartCombo() {
+    if (!key_is_down(KEY_L) || !key_is_down(KEY_R)) return false;
+    const int* keys = reinterpret_cast<const int*>(&savefile->settings.keys);
+    for (int i = 0; i < 9; i++) {
+        const uint32_t mask = buttonsOf(keys[i]);
+        if (!(mask & KEY_L) != !(mask & KEY_R)) return false;
+    }
+    return true;
+}
+
 uint32_t key_is_down(uint32_t key) {
     return (currentKeys & buttonsOf(key)) != 0;
 }
@@ -197,20 +209,26 @@ void loadSavefile() {
     std::ifstream input(kSavePath, std::ios::binary | std::ios::in);
     if (input) input.read(reinterpret_cast<char*>(savefile), sizeof(Save));
 
-    // One-time changes to older saves: L also holds, and turning left is Square
-    // only (Circle is just "back" in menus). Rebinding afterwards sticks.
-    GameKeys& k = savefile->settings.keys;
-    if (psp::config().buttonsAdded < 2) {
-        uint32_t bound = 0;
-        for (int key : {k.moveLeft, k.moveRight, k.rotateCW, k.rotate180,
-                        k.softDrop, k.hardDrop, k.zone})
-            bound |= buttonsOf(key);
-        if (!psp::config().buttonsAdded && k.hold == KEY_R && !(bound & KEY_L))
-            k.hold |= KEY_L;
-        if ((k.rotateCCW == KEY_B || k.rotateCCW == (int)(KEY_B | KEY_SQUARE)) &&
-            !((bound | buttonsOf(k.hold)) & KEY_SQUARE))
+    // One-time changes to older saves, to today's defaults where the player had
+    // the old ones. Rebinding afterwards sticks.
+    if (psp::config().buttonsAdded < 3) {
+        GameKeys& k = savefile->settings.keys;
+        int* all = reinterpret_cast<int*>(&k);
+        const auto bound = [all] {
+            uint32_t mask = 0;
+            for (int i = 0; i < 9; i++) mask |= buttonsOf(all[i]);
+            return mask;
+        };
+        // Square and Triangle turn left; Cross and Circle turn right.
+        const uint32_t ccw = buttonsOf(k.rotateCCW);
+        if (ccw == KEY_B || ccw == (KEY_B | KEY_SQUARE) || ccw == KEY_SQUARE) {
             k.rotateCCW = KEY_SQUARE;
-        psp::config().buttonsAdded = 2;
+            if (!(bound() & KEY_TRIANGLE)) k.rotateCCW |= KEY_TRIANGLE;
+        }
+        if (k.rotateCW == KEY_A && !(bound() & KEY_B)) k.rotateCW |= KEY_B;
+        if (k.hold == KEY_R && !(bound() & KEY_L)) k.hold |= KEY_L;
+        savefile->settings.abHold = false;
+        psp::config().buttonsAdded = 3;
         psp::saveConfig();
     }
 }

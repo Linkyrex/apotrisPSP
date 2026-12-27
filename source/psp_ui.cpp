@@ -148,6 +148,8 @@ const Action kActions[] = {
     {"Hold", "Put the piece aside and take the stored one."},
     {"Zone", "Start Zone, in Marathon and Zen with type Zone."}};
 
+constexpr int kActionCount = sizeof(kActions) / sizeof(kActions[0]);
+
 std::string buttonNames(int mask) {
     if (mask == 0 || mask == UNBOUND) return "-";
     std::string out;
@@ -180,6 +182,7 @@ private:
     int selection = 0;
     int first = 0;
     int waiting = -1;    // action waiting for a new button
+    bool adding = false; // as well as the ones it has
     bool armed = false;  // every button released since then
     std::vector<Row> rows;
 
@@ -277,10 +280,13 @@ void SettingsScreen::build() {
         int index = 0;
         for (const Action& a : kActions) {
             rows.push_back({a.label, a.help, [keys, index] { return buttonNames(keys[index]); }, nullptr,
-                            [this, index] { waiting = index; armed = false; sfx(SFX_MENUCONFIRM); }});
+                            [this, index] { waiting = index; adding = false; armed = false; sfx(SFX_MENUCONFIRM); }});
             index++;
         }
-        rows.push_back(element("Quick restart", "Restart from the pause button: off, one press or hold.", new QuickResetElement()));
+        rows.push_back(look("Analog stick", "Like D-pad: the stick presses the same four directions.", psp::config().stickOff, 2,
+                            [](int i) { return std::string(i ? "Off" : "Like D-pad"); }));
+        rows.push_back(element("Cross + Circle hold", "Pressing Cross and Circle together also holds.", new ABHoldElement()));
+        rows.push_back(element("Quick restart", "L + R restarts, while both are used for the same thing.", new QuickResetElement()));
         rows.push_back(button("Reset controls", "Put all buttons back to the defaults.", [] {
             setDefaultKeys();
             savefile->settings.menuKeys = menuKeys;
@@ -298,20 +304,39 @@ void SettingsScreen::input() {
             armed = !key_is_down(KEY_FULL);
             return;
         }
-        const uint32_t key = key_first();
-        if (key == KEY_FULL - 1) return;
-        if (key != KEY_START) {
-            for (int i = 0; i < (int)(sizeof(kActions) / sizeof(kActions[0])); i++) {
+        uint32_t key = 0;
+        for (uint32_t bit = 1; bit && !key; bit <<= 1)
+            if ((bit & KEY_BINDABLE) && key_hit(bit)) key = bit;
+        if (!key && !key_hit(KEY_START)) return;
+        if (key) {
+            // A button does one thing: take it away from the others.
+            for (int i = 0; i < kActionCount; i++) {
                 if (keys[i] == UNBOUND) continue;
                 keys[i] &= ~key;
                 if (!keys[i]) keys[i] = UNBOUND;
             }
-            keys[waiting] = key;
+            keys[waiting] = adding && keys[waiting] != UNBOUND ? keys[waiting] | key : key;
             saveSavefile(); // at once: HOME must not lose it
         }
         waiting = -1;
         sfx(SFX_MENUCONFIRM);
         return;
+    }
+
+    if (tab == kControls && selection < kActionCount) {
+        if (key_hit(KEY_TRIANGLE)) {
+            waiting = selection;
+            adding = true;
+            armed = false;
+            sfx(SFX_MENUCONFIRM);
+            return;
+        }
+        if (key_hit(KEY_SQUARE)) {
+            keys[selection] = UNBOUND;
+            saveSavefile();
+            sfx(SFX_MENUCANCEL);
+            return;
+        }
     }
 
     if (key_hit(KEY_L) || key_hit(KEY_R)) {
@@ -375,7 +400,7 @@ void SettingsScreen::render() {
             psp::fill(16, y, 3, kHeight - 1, t.accent);
         }
         psp::drawText(kRow, rows[i].label, 26, y + 1, i == selection ? t.value : t.label);
-        std::string value = i == waiting ? "Press a button" : rows[i].value();
+        std::string value = i == waiting ? (adding ? "Add which?" : "Press a button") : rows[i].value();
         if (i == selection && rows[i].change) value = "<  " + value + "  >";
         psp::drawText(kRow, value, 16 + width - 8 - psp::textWidth(kRow, value), y + 1,
                       i == selection ? t.value : t.label);
@@ -387,11 +412,15 @@ void SettingsScreen::render() {
     if (tab == kLook) preview(356, 40);
 
     psp::fill(16, 224, 448, 26, t.well);
-    const std::string help = waiting >= 0 ? "Press the new button. START cancels." : rows[selection].help;
+    const std::string help = waiting >= 0
+                                 ? std::string("Press a button. START cancels.")
+                                 : rows[selection].help;
     psp::centredText(kCaption, help, 240, 229, t.value);
 
     std::string hint = "L / R: page    Left / Right: change    Cross: select    Circle: save and back";
     if (tab == kHandling) hint = "L / R: page    Left / Right: change    START: try it    Circle: back";
+    if (tab == kControls && selection < kActionCount)
+        hint = "Cross: set    Triangle: add one more    Square: clear    Circle: back";
     footer(hint);
 }
 

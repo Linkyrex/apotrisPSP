@@ -21,6 +21,13 @@
 #define KEY_START (1u << 9)
 #define KEY_SQUARE (1u << 10)
 #define KEY_TRIANGLE (1u << 11)
+// Everything a game control can be put on (not START, HOME and the bar). The
+// analog stick is not separate: it presses the D-pad directions, if switched on.
+#define KEY_BINDABLE                                                           \
+    (KEY_A | KEY_B | KEY_SQUARE | KEY_TRIANGLE | KEY_L | KEY_R | KEY_SELECT |  \
+     KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT)
+
+bool pspRestartCombo(); // L + R, unless they are used for different things
 #define KEY_FULL 0xffffffffu
 
 extern void updateWindow(uint8_t* framebuffer);

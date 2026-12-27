@@ -56,14 +56,15 @@ Saves are written to `PSP/SAVEDATA/APOTRIS/`.
 
 | PSP | Action |
 |---|---|
-| D-pad, analog stick | move |
-| Cross | confirm, rotate right |
-| Square | rotate left |
-| Circle | back |
+| D-pad, analog stick | move, soft drop, hard drop |
+| Cross, Circle | rotate right (in menus: confirm, back) |
+| Square, Triangle | rotate left |
 | L or R | hold |
 | Start | pause |
 
-All game controls can be changed in Settings.
+Every game control can be put on any button, and one action can have several
+(Settings → Controls). The analog stick works like the D-pad and can be
+switched off. Start and Home stay as they are.
 
 ## Build
 
