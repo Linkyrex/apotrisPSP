@@ -10,6 +10,14 @@ fork merges upstream [Apotris v4.2.0](https://gitea.com/akouzoukos/apotris) into
 The new online multiplayer of 4.2.0 is not available on PSP ("Multi Battle" is
 hidden). The 4.2.0 build has so far only been tested in the PPSSPP emulator.
 
+## PSP view
+
+While a game is running it is drawn at the PSP's own 480x272 instead of as a
+scaled GBA picture: rounded blocks, hold and stats on the left, the queue on the
+right, in the style of Metris. Menus, pause and results keep the original pixel
+art (smoothly scaled), as do Big Mode, CPU Battle and Zone. The font is
+[Nunito](https://github.com/googlefonts/nunito) (SIL OFL, `psp-font/OFL.txt`).
+
 ## Install
 
 Download the zip from [Releases](../../releases) and copy the `APOTRIS` folder
@@ -22,8 +30,8 @@ Save data is written to `PSP/SAVEDATA/APOTRIS/`.
 
 - D-pad: move / menu navigation
 - Cross: confirm / rotate right
-- Circle: cancel / rotate left
-- L and R: additional gameplay actions (all controls are rebindable in-game)
+- Circle or Square: cancel / rotate left
+- L or R: hold (all controls are rebindable in-game)
 - Start: pause
 - Select: secondary menu action
 

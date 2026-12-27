@@ -14,6 +14,7 @@
 #include <pspkernel.h>
 
 #include "def.h"
+#include "psp_metris.h"
 #include "scenario.hpp"
 #include "psp_music_table.h"
 
@@ -35,10 +36,16 @@ uint32_t frameStart = 0;
 bool running = true;
 bool renderEnabled = true;
 
+// UNBOUND is stored as -2, which has almost every bit set: it matches nothing.
+static uint32_t buttonsOf(uint32_t key) {
+    return key == (uint32_t)UNBOUND ? 0 : key;
+}
+
 uint32_t translateButtons(uint32_t buttons) {
     uint32_t result = 0;
     if (buttons & PSP_CTRL_CROSS) result |= KEY_A;
-    if (buttons & PSP_CTRL_CIRCLE) result |= KEY_B;
+    // Square doubles Circle: the other rotation direction from Cross.
+    if (buttons & (PSP_CTRL_CIRCLE | PSP_CTRL_SQUARE)) result |= KEY_B;
     if (buttons & PSP_CTRL_LTRIGGER) result |= KEY_L;
     if (buttons & PSP_CTRL_RTRIGGER) result |= KEY_R;
     if (buttons & PSP_CTRL_UP) result |= KEY_UP;
@@ -79,7 +86,9 @@ void windowInit() {
     sceCtrlSetSamplingCycle(0);
     sceCtrlSetSamplingMode(PSP_CTRL_MODE_ANALOG);
 
-    SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "0");
+    // The GBA picture is doubled with hard edges and then scaled smoothly
+    // ("sharp bilinear"), so the uneven 1.7x pixel sizes disappear.
+    SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO) != 0) {
         running = false;
         return;
@@ -90,8 +99,9 @@ void windowInit() {
     renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_ACCELERATED);
     if (!renderer) renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_SOFTWARE);
     texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ABGR8888,
-                                SDL_TEXTUREACCESS_STREAMING, 240, 180);
+                                SDL_TEXTUREACCESS_STREAMING, 480, 320);
     if (!window || !renderer || !texture) running = false;
+
 
     pspAudioInit();
 
@@ -114,18 +124,19 @@ void key_poll() {
     }
 }
 
+// As on the GBA, a mask with several buttons means any of them.
 uint32_t key_is_down(uint32_t key) {
-    return key == KEY_FULL ? currentKeys != 0 : (currentKeys & key) == key;
+    return (currentKeys & buttonsOf(key)) != 0;
 }
 
 uint32_t key_hit(uint32_t key) {
     if (key == KEY_FULL) return previousKeys == 0 && currentKeys != 0;
-    return (previousKeys & key) == 0 && (currentKeys & key) == key;
+    return (currentKeys & ~previousKeys & buttonsOf(key)) != 0;
 }
 
 uint32_t key_released(uint32_t key) {
     if (key == KEY_FULL) return previousKeys != 0 && currentKeys == 0;
-    return (previousKeys & key) == key && (currentKeys & key) == 0;
+    return (previousKeys & ~currentKeys & buttonsOf(key)) != 0;
 }
 
 uint32_t key_first() {
@@ -144,15 +155,27 @@ uint32_t keys_raw() {
 void updateWindow(uint8_t* framebuffer) {
     if (!running || !renderEnabled || !texture || !renderer) return;
 
-    SDL_UpdateTexture(texture, nullptr, framebuffer, 240 * 4);
-    SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
-    SDL_RenderClear(renderer);
+    if (pspMetrisRender(renderer)) {
+        SDL_RenderPresent(renderer);
+        return;
+    }
 
     // Apotris draws its GBA-sized 240x160 playfield in the center of a
-    // 240x180 software surface. Crop the padding and preserve its 3:2 aspect.
-    const SDL_Rect source{0, 10, 240, 160};
+    // 240x180 software surface: skip the 10 rows of padding above it.
+    static uint32_t doubled[320][480];
+    const uint32_t* in = reinterpret_cast<const uint32_t*>(framebuffer) + 10 * 240;
+    for (int y = 0; y < 160; y++, in += 240) {
+        uint32_t* row = doubled[y * 2];
+        for (int x = 0; x < 240; x++) row[x * 2] = row[x * 2 + 1] = in[x];
+        std::memcpy(doubled[y * 2 + 1], row, sizeof(doubled[0]));
+    }
+    SDL_UpdateTexture(texture, nullptr, doubled, sizeof(doubled[0]));
+
+    // Keep the 3:2 aspect.
     const SDL_Rect destination{36, 0, 408, 272};
-    SDL_RenderCopy(renderer, texture, &source, &destination);
+    SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+    SDL_RenderClear(renderer);
+    SDL_RenderCopy(renderer, texture, nullptr, &destination);
     SDL_RenderPresent(renderer);
 }
 
@@ -186,6 +209,14 @@ void loadSavefile() {
     if (!savefile) savefile = new Save();
     std::ifstream input(kSavePath, std::ios::binary | std::ios::in);
     if (input) input.read(reinterpret_cast<char*>(savefile), sizeof(Save));
+
+    // Saves written before L was a second hold button: add it if L is free.
+    GameKeys& k = savefile->settings.keys;
+    uint32_t bound = 0;
+    for (int key : {k.moveLeft, k.moveRight, k.rotateCCW, k.rotateCW,
+                    k.rotate180, k.softDrop, k.hardDrop, k.zone})
+        bound |= buttonsOf(key);
+    if (k.hold == KEY_R && !(bound & KEY_L)) k.hold |= KEY_L;
 }
 
 void saveSavefile() {

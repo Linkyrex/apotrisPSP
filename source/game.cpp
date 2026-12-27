@@ -88,6 +88,10 @@ OBJ_ATTR* moveSprites[3];
 
 bool onStates = false;
 
+#ifdef PSP
+#include "psp_metris.h"
+#endif
+
 int clearTimer = 0;
 
 int maxClearTimer = 20;
@@ -1918,6 +1922,10 @@ void GameScene::countdown() {
     bool interrupted = false;
 
     while (closed() && timer++ < timerMax - 1) {
+#ifdef PSP
+        pspGameFrame = true;
+        pspCountdown = timer < 2 * timerMax / 3 ? "READY?" : "GO";
+#endif
         canDraw = true;
         vsync();
         key_poll();
@@ -2018,6 +2026,9 @@ void GameScene::countdown() {
 #endif
     }
 
+#ifdef PSP
+    pspCountdown = nullptr;
+#endif
     paused = false;
 
     clearText();
@@ -4183,6 +4194,12 @@ void GameScene::update() {
     }
 
     canDraw = true;
+#ifdef PSP
+    // Everything that leaves the running game draws the original picture.
+    pspCountdown = nullptr;
+    pspGameFrame = !paused && !playAgain &&
+                   !((game->won || game->lost) && !(flashTimer || eventPauseTimer));
+#endif
 
     if (clearTimer >= maxClearTimer || maxClearTimer <= 0) {
         game->removeClearLock();
