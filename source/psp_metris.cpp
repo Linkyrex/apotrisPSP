@@ -3,6 +3,7 @@
 // GBA picture: dark well, rounded glossy blocks, HOLD / stats left, NEXT right.
 
 #include <SDL2/SDL.h>
+#include <cstring>
 #include <string>
 #include <utility>
 #include <vector>
@@ -10,6 +11,7 @@
 #include "blockEngine.hpp"
 #include "def.h"
 #include "platform.hpp"
+#include "psp_config.h"
 #include "psp_draw.h"
 #include "psp_font.h"
 #include "psp_metris.h"
@@ -19,47 +21,41 @@ bool pspGameFrame = false;
 const char* pspCountdown = nullptr;
 
 extern bool demo;
+extern float fps;
 extern int goalLineHeight;
 extern int clearTimer;
 extern int maxClearTimer;
 extern int eventPauseTimer;
 extern std::list<FloatText> floatingList;
 
-using psp::Rgb;
-using psp::kBackground;
-using psp::kLabel;
-using psp::kValue;
+
+using psp::block;
+using psp::centredText;
+using psp::drawPiece;
+using psp::drawText;
 using psp::fill;
-using psp::textWidth;
+using psp::kCaption;
+using psp::kCell;
+using psp::Rgb;
+using psp::theme;
 
 namespace {
 
-constexpr int kColumns = 10, kRows = 20, kCell = 13;
-constexpr int kWellX = (480 - kColumns * kCell) / 2;
+constexpr int kRows = 20;
+constexpr int kWellWidth = 10 * kCell;
+constexpr int kWellX = (480 - kWellWidth) / 2;
 constexpr int kWellY = (272 - kRows * kCell) / 2;
 constexpr int kLeftX = 70, kRightX = 320;
 
-constexpr Rgb kColors[] = {
-    {79, 209, 232},  // I
-    {92, 140, 255},  // J
-    {242, 153, 77},  // L
-    {242, 201, 77},  // O
-    {92, 217, 138},  // S
-    {181, 125, 255}, // T
-    {242, 105, 92},  // Z
-    {128, 132, 146}, // garbage
-};
-constexpr int kGarbage = 7;
-constexpr Rgb kWell{18, 20, 27}, kLine{27, 29, 36};
-
 SDL_Renderer* out = nullptr;
-SDL_Texture* blocks[3][8];
-SDL_Texture* ghosts[8];
+constexpr int kBlockSizes[] = {kCell, 10, 8, 2 * kCell};
+constexpr int kSizes = 4;
+SDL_Texture* blocks[kSizes][8];
+SDL_Texture* ghosts[2][8]; // playfield and big mode
+int textureVersion = 0;
 SDL_Texture* fonts[psp::kFontCount];
-constexpr int kBlockSizes[3] = {kCell, 10, 8};
 const PspFont* const kFonts[psp::kFontCount] = {&pspCaptionFont, &pspValueFont,
-                                             &pspBigFont, &pspRowFont};
-constexpr int CAPTION = psp::kCaption, VALUE = psp::kValue_, BIG = psp::kBig;
+                                                &pspBigFont, &pspRowFont};
 
 SDL_Texture* makeTexture(int w, int h, const std::vector<Uint32>& pixels) {
     SDL_Texture* t = SDL_CreateTexture(out, SDL_PIXELFORMAT_ABGR8888,
@@ -74,52 +70,69 @@ Uint32 abgr(int r, int g, int b, int a) {
     return (Uint32)a << 24 | (Uint32)b << 16 | (Uint32)g << 8 | (Uint32)r;
 }
 
-// Drawn pixel by pixel for the PSP's screen: hard edges, a one pixel gap,
-// clipped corners, a light top and a dark bottom. Nothing is half transparent
-// at an edge, so nothing blurs.
-SDL_Texture* makeBlock(int size, Rgb c, bool ghost) {
+// A 12x12 skin painted in one colour, stretched to the block size without any
+// smoothing. The last row and column of a block are the gap.
+SDL_Texture* makeBlock(int size, Rgb c, const uint8_t skin[psp::kSkinSize][psp::kSkinSize]) {
     std::vector<Uint32> px(size * size, 0);
-    const int body = size - 1; // the last row and column are the gap
-    const auto mix = [](int from, int to, int percent) {
-        return from + (to - from) * percent / 100;
-    };
+    const int body = size - 1;
     for (int y = 0; y < body; y++) {
         for (int x = 0; x < body; x++) {
-            const bool left = x == 0, right = x == body - 1;
-            const bool top = y == 0, bottom = y == body - 1;
-            if ((left || right) && (top || bottom)) continue; // corner
-            int to = 0, percent = 0;
-            if (ghost) {
-                if (!(left || right || top || bottom)) continue;
-                percent = 30;
-            } else if (top || (y == 1 && !left && !right)) {
-                to = 255, percent = top ? 45 : 22;
-            } else if (left) {
-                to = 255, percent = 20;
-            } else if (bottom) {
-                percent = 35;
-            } else if (right) {
-                percent = 20;
-            }
-            px[y * size + x] = abgr(mix(c.r, to, percent), mix(c.g, to, percent),
-                                    mix(c.b, to, percent), 255);
+            const int v = skin[y * psp::kSkinSize / body][x * psp::kSkinSize / body];
+            if (!v) continue;
+            const Rgb p = psp::skinColour(c, v);
+            px[y * size + x] = abgr(p.r, p.g, p.b, 255);
         }
     }
     return makeTexture(size, size, px);
 }
 
-void createTextures(SDL_Renderer* renderer) {
-    out = renderer;
+SDL_Texture* makeGhost(int size, Rgb c, bool shade) {
+    std::vector<Uint32> px(size * size, 0);
+    const int body = size - 1;
+    for (int y = 0; y < body; y++) {
+        for (int x = 0; x < body; x++) {
+            const bool edge = !x || !y || x == body - 1 || y == body - 1;
+            const bool corner = (!x || x == body - 1) && (!y || y == body - 1);
+            if (corner) continue;
+            const int alpha = shade ? (edge ? 110 : 70) : (edge ? 180 : 0);
+            px[y * size + x] = abgr(c.r, c.g, c.b, alpha);
+        }
+    }
+    return makeTexture(size, size, px);
+}
+
+void createTextures() {
+    const psp::Config& config = psp::config();
+    uint8_t skin[psp::kSkinSize][psp::kSkinSize];
+    if (config.style == psp::kStyleCustom)
+        std::memcpy(skin, config.skin, sizeof(skin));
+    else
+        psp::skinFromStyle(skin, config.style);
     for (int i = 0; i < 8; i++) {
-        for (int s = 0; s < 3; s++) blocks[s][i] = makeBlock(kBlockSizes[s], kColors[i], false);
-        ghosts[i] = makeBlock(kCell, kColors[i], true);
+        const Rgb c = i < 7 ? theme().piece[i] : theme().garbage;
+        for (int s = 0; s < kSizes; s++) {
+            if (blocks[s][i]) SDL_DestroyTexture(blocks[s][i]);
+            blocks[s][i] = makeBlock(kBlockSizes[s], c, skin);
+        }
+        for (int big = 0; big < 2; big++) {
+            if (ghosts[big][i]) SDL_DestroyTexture(ghosts[big][i]);
+            ghosts[big][i] = makeGhost(kCell * (big + 1), c, config.ghost == psp::kGhostShade);
+        }
     }
-    for (int f = 0; f < psp::kFontCount; f++) {
-        const PspFont& font = *kFonts[f];
-        std::vector<Uint32> px(512 * font.atlasHeight);
-        for (size_t i = 0; i < px.size(); i++) px[i] = abgr(255, 255, 255, font.alpha[i]);
-        fonts[f] = makeTexture(512, font.atlasHeight, px);
+    textureVersion = psp::lookVersion;
+}
+
+void prepare(SDL_Renderer* renderer) {
+    if (!out) {
+        out = renderer;
+        for (int f = 0; f < psp::kFontCount; f++) {
+            const PspFont& font = *kFonts[f];
+            std::vector<Uint32> px(512 * font.atlasHeight);
+            for (size_t i = 0; i < px.size(); i++) px[i] = abgr(255, 255, 255, font.alpha[i]);
+            fonts[f] = makeTexture(512, font.atlasHeight, px);
+        }
     }
+    if (textureVersion != psp::lookVersion) createTextures();
 }
 
 void stamp(SDL_Texture* t, int x, int y, int size, int alpha = 255) {
@@ -128,29 +141,10 @@ void stamp(SDL_Texture* t, int x, int y, int size, int alpha = 255) {
     SDL_RenderCopy(out, t, nullptr, &to);
 }
 
-void centered(int f, const std::string& s, int y, Rgb c) {
-    psp::drawText(f, s, 240 - textWidth(f, s) / 2, y, c);
-}
-
-// A piece in its spawn orientation, centred on (cx, cy).
-void preview(int piece, int cx, int cy, int size, int rotationSystem, bool dimmed) {
-    if (piece < 0 || piece > 6) return;
-    uint16_t* shape = BlockEngine::getShape(piece, 0, rotationSystem);
-    int x0 = 4, x1 = -1, y0 = 4, y1 = -1;
-    for (int i = 0; i < 16; i++) {
-        if (!shape[i]) continue;
-        x0 = min(x0, i % 4), x1 = max(x1, i % 4);
-        y0 = min(y0, i / 4), y1 = max(y1, i / 4);
-    }
-    const int cell = kBlockSizes[size];
-    const int ox = cx - (x1 - x0 + 1) * cell / 2 - x0 * cell;
-    const int oy = cy - (y1 - y0 + 1) * cell / 2 - y0 * cell;
-    for (int i = 0; i < 16; i++) {
-        if (shape[i])
-            stamp(blocks[size][dimmed ? kGarbage : piece], ox + i % 4 * cell,
-                  oy + i / 4 * cell, cell, dimmed ? 140 : 255);
-    }
-    delete[] shape;
+int sizeIndex(int size) {
+    for (int s = 0; s < kSizes; s++)
+        if (kBlockSizes[s] == size) return s;
+    return 0;
 }
 
 using Stats = std::vector<std::pair<const char*, std::string>>;
@@ -201,39 +195,63 @@ Stats stats() {
 }
 
 void drawWell() {
-    const int shakeX = push * savefile->settings.shake;
-    const int shakeY = shake * savefile->settings.shake / 2;
-    const int wx = kWellX + shakeX, wy = kWellY + shakeY;
-    const int first = game->lengthY - kRows;
+    const psp::Theme& look = theme();
+    const bool big = game->pawn.big;
+    const int cell = big ? 2 * kCell : kCell;
+    const int columns = game->lengthX;
+    const int first = game->boardOffset;
+    const int rows = game->lengthY - first;
+    const int wx = kWellX + push * savefile->settings.shake;
+    const int wy = kWellY + shake * savefile->settings.shake / 2;
 
-    fill(wx - 3, wy - 3, kColumns * kCell + 6, kRows * kCell + 6, kWell);
-    for (int x = 1; x < kColumns; x++) fill(wx + x * kCell, wy, 1, kRows * kCell, kLine);
-    for (int y = 1; y < kRows; y++) fill(wx, wy + y * kCell, kColumns * kCell, 1, kLine);
+    fill(wx - 3, wy - 3, kWellWidth + 6, kRows * kCell + 6, look.well);
+    if (psp::config().grid) {
+        for (int x = 1; x < columns; x++) fill(wx + x * cell, wy, 1, rows * cell, look.line);
+        for (int y = 1; y < rows; y++) fill(wx, wy + y * cell, kWellWidth, 1, look.line);
+    }
 
     // Rows above the well peek in from the top edge of the screen.
     for (int i = first - 1; i < game->lengthY; i++) {
         const bool clearing = game->clearLock && game->lineClearArray[i];
-        for (int j = 0; j < kColumns; j++) {
+        for (int j = 0; j < columns; j++) {
             const int b = game->board[i][j];
             if (!b || game->disappearTimers[i][j] == 1) continue;
             const int color = (b - 1) & 0xf;
             const int alpha = clearing ? max(0, 255 - 255 * clearTimer / max(maxClearTimer, 1)) : 255;
-            const int x = wx + j * kCell, y = wy + (i - first) * kCell;
-            stamp(blocks[0][color > 6 ? kGarbage : color], x, y, kCell, alpha);
+            block(color > 6 ? 7 : color, wx + j * cell, wy + (i - first) * cell, alpha, cell);
         }
         if (clearing)
-            fill(wx, wy + (i - first) * kCell, kColumns * kCell, kCell, kValue,
+            fill(wx, wy + (i - first) * cell, kWellWidth, cell, look.value,
                  max(0, 150 - 150 * clearTimer / max(maxClearTimer, 1)));
     }
 
     if (savefile->settings.goalLine && goalLineHeight > 0 && goalLineHeight < kRows)
-        fill(wx, wy + goalLineHeight * kCell, kColumns * kCell, 1, kValue, 110);
+        fill(wx, wy + goalLineHeight * kCell, kWellWidth, 1, look.value, 110);
+
+    // Where the next piece will appear, once the stack gets close.
+    if (savefile->settings.showSpawn && game->lengthY - game->stackHeight >= 17 / (1 + big)) {
+        const auto [sx, sy] = game->getSpawnPosition();
+        uint16_t* next = BlockEngine::getShape(game->queue.front(), 0, game->rotationSystem);
+        for (int i = 0; i < 16; i++) {
+            const int row = sy + i / 4 - first;
+            if (next[i] && row >= 0)
+                fill(wx + (sx + i % 4) * cell + 4, wy + row * cell + 4, cell - 9, cell - 9,
+                     look.value, 90);
+        }
+        delete[] next;
+    }
 
     const int piece = game->activePiece;
     if (game->clearLock || eventPauseTimer || piece < 0 || piece > 6) return;
 
-    const bool showGhost = !(game->gameMode == BlockEngine::CLASSIC ||
-                             (game->gameMode == BlockEngine::MASTER && game->level >= 100));
+    const bool showGhost = psp::config().ghost != psp::kGhostOff &&
+                           game->gameMode != BlockEngine::CLASSIC &&
+                           !(game->gameMode == BlockEngine::MASTER && game->level >= 100);
+    // "Smooth falling": slide between rows while gravity moves the piece.
+    int slide = 0;
+    if (savefile->settings.smoothGravity && game->lockTimer == game->maxLockTimer &&
+        game->speed > 0)
+        slide = (int)((game->speedCounter - (int)game->speedCounter) * cell);
     uint16_t* shape = BlockEngine::getShape(piece, game->pawn.rotation, game->rotationSystem);
     const int ghostY = game->lowest();
     for (int pass = showGhost ? 0 : 1; pass < 2; pass++) {
@@ -242,60 +260,111 @@ void drawWell() {
             const int column = game->pawn.x + i % 4;
             const int row = (pass ? game->pawn.y : ghostY) + i / 4 - first;
             if (row < -1) continue;
-            stamp(pass ? blocks[0][piece] : ghosts[piece], wx + column * kCell,
-                  wy + row * kCell, kCell);
+            const int x = wx + column * cell, y = wy + row * cell;
+            if (pass)
+                block(piece, x, y + slide, 255, cell);
+            else
+                psp::ghostBlock(piece, x, y, cell);
         }
     }
     delete[] shape;
 }
 
-void drawSides() {
-    const int gm = game->gameMode;
+void meter(int x, int value, int full, Rgb color) {
+    const int height = kRows * kCell;
+    const int filled = max(0, min(value, full)) * height / max(full, 1);
+    fill(x, kWellY, 6, height, theme().well);
+    fill(x, kWellY + height - filled, 6, filled, color);
+}
 
-    if (gm != BlockEngine::CLASSIC) {
-        psp::drawText(CAPTION, "HOLD", kLeftX, 6, kLabel);
-        preview(game->held, kLeftX + 26, 36, 1, game->rotationSystem, !game->canHold);
+// The opponent in CPU Battle, small, beside the queue.
+void drawOpponent() {
+    if (!botGame) return;
+    constexpr int cell = 6, x0 = 402, y0 = 76;
+    fill(x0 - 2, y0 - 2, 10 * cell + 4, kRows * cell + 4, theme().well);
+    for (int i = 0; i < kRows; i++) {
+        for (int j = 0; j < 10; j++) {
+            const int b = botGame->board[botGame->boardOffset + i][j];
+            if (!b) continue;
+            const int color = (b - 1) & 0xf;
+            fill(x0 + j * cell, y0 + i * cell, cell - 1, cell - 1,
+                 color > 6 ? theme().garbage : theme().piece[color]);
+        }
+    }
+    drawText(kCaption, "CPU", x0, y0 - 18, theme().label);
+}
+
+void drawSides() {
+    const psp::Theme& look = theme();
+    const int gm = game->gameMode;
+    const bool zoneMode = (gm == BlockEngine::MARATHON || gm == BlockEngine::ZEN) &&
+                          game->subMode == 1;
+
+    if (gm != BlockEngine::CLASSIC && !game->zoneTimer) {
+        drawText(kCaption, "HOLD", kLeftX, 6, look.label);
+        if (game->held >= 0)
+            drawPiece(game->canHold ? game->held : 7 + game->held, kLeftX + 26, 36, 10,
+                      game->canHold ? 255 : 110);
     }
 
     const Stats s = stats();
     int y = 266 - (int)s.size() * 33;
     for (const auto& [label, value] : s) {
-        psp::drawText(CAPTION, label, kLeftX, y, kLabel);
-        psp::drawText(VALUE, value, kLeftX, y + 11, kValue);
+        drawText(kCaption, label, kLeftX, y, look.label);
+        drawText(psp::kValue_, value, kLeftX, y + 11, look.value);
         y += 33;
     }
 
-    int queue = savefile->settings.maxQueue;
-    if (gm == BlockEngine::CLASSIC) queue = 1;
-    else if (gm == BlockEngine::MASTER || gm == BlockEngine::DEATH) queue = min(queue, 3);
-    psp::drawText(CAPTION, "NEXT", kRightX, 6, kLabel);
-    int qy = 36;
-    for (int i = 0; i < queue && i < game->queue.length; i++) {
-        preview(game->queue.array[i], kRightX + 26, qy, i ? 2 : 1, game->rotationSystem, false);
-        qy += i ? 25 : 32;
+    if (!game->zoneTimer) {
+        int queue = savefile->settings.maxQueue;
+        if (gm == BlockEngine::CLASSIC) queue = 1;
+        else if (gm == BlockEngine::MASTER || gm == BlockEngine::DEATH) queue = min(queue, 3);
+        drawText(kCaption, "NEXT", kRightX, 6, look.label);
+        int qy = 36;
+        for (int i = 0; i < queue && i < game->queue.length; i++) {
+            drawPiece(game->queue.array[i], kRightX + 26, qy, i ? 8 : 10);
+            qy += i ? 25 : 32;
+        }
     }
 
     if (savefile->settings.clearText && gm != BlockEngine::CLASSIC) {
         if (game->comboCounter > 0) {
-            psp::drawText(CAPTION, "COMBO", kRightX, 200, kLabel);
-            psp::drawText(VALUE, "x" + std::to_string(game->comboCounter), kRightX, 211, kValue);
+            drawText(kCaption, "COMBO", kRightX, 200, look.label);
+            drawText(psp::kValue_, "x" + std::to_string(game->comboCounter), kRightX, 211, look.value);
         }
         if (game->b2bCounter > 0) {
-            psp::drawText(CAPTION, "STREAK", kRightX, 233, kLabel);
-            psp::drawText(VALUE, "x" + std::to_string(game->b2bCounter), kRightX, 244, kValue);
+            drawText(kCaption, "STREAK", kRightX, 233, look.label);
+            drawText(psp::kValue_, "x" + std::to_string(game->b2bCounter), kRightX, 244, look.value);
         }
+    }
+
+    if (zoneMode) {
+        meter(kWellX - 14, game->zoneTimer ? game->zoneTimer : game->zoneCharge,
+              game->zoneTimer ? 1200 : 32, look.accent);
+        if (game->zoneTimer) {
+            centredText(psp::kValue_, "ZONE", kLeftX + 26, 30, look.accent);
+            if (game->zonedLines)
+                centredText(psp::kBig, std::to_string(game->zonedLines), 240, 60, look.value);
+        }
+    }
+    if (gm == BlockEngine::BATTLE) {
+        meter(kWellX - 14, game->getIncomingGarbage(), kRows, look.piece[6]);
+        drawOpponent();
     }
 }
 
 bool covers() {
-    return game && scene && dynamic_cast<GameScene*>(scene) && !game->pawn.big &&
-           game->gameMode != BlockEngine::BATTLE && !game->zoneTimer &&
-           game->lengthX == kColumns;
+    return game && scene && dynamic_cast<GameScene*>(scene);
 }
 
 } // namespace
 
 namespace psp {
+
+void clear(Rgb c) {
+    SDL_SetRenderDrawColor(out, c.r, c.g, c.b, 255);
+    SDL_RenderClear(out);
+}
 
 void fill(int x, int y, int w, int h, Rgb c, int alpha) {
     SDL_SetRenderDrawBlendMode(out, alpha == 255 ? SDL_BLENDMODE_NONE : SDL_BLENDMODE_BLEND);
@@ -304,12 +373,22 @@ void fill(int x, int y, int w, int h, Rgb c, int alpha) {
     SDL_RenderFillRect(out, &rect);
 }
 
+void block(int piece, int x, int y, int alpha, int size) {
+    stamp(blocks[sizeIndex(size)][piece], x, y, size, alpha);
+}
+
+void ghostBlock(int piece, int x, int y, int size) {
+    stamp(ghosts[size > kCell][piece], x, y, size);
+}
+
 int textWidth(int f, const std::string& s) {
     int w = 0;
     for (unsigned char ch : s)
         if (ch >= 32 && ch < 127) w += kFonts[f]->glyphs[ch - 32].advance;
     return w;
 }
+
+int fontHeight(int font) { return kFonts[font]->height; }
 
 void drawText(int f, const std::string& s, int x, int y, Rgb c) {
     SDL_SetTextureColorMod(fonts[f], c.r, c.g, c.b);
@@ -323,34 +402,54 @@ void drawText(int f, const std::string& s, int x, int y, Rgb c) {
     }
 }
 
-void clear(Rgb c) {
-    SDL_SetRenderDrawColor(out, c.r, c.g, c.b, 255);
-    SDL_RenderClear(out);
+void centredText(int font, const std::string& s, int cx, int y, Rgb c) {
+    drawText(font, s, cx - textWidth(font, s) / 2, y, c);
 }
 
-void block(int piece, int x, int y, int alpha) { stamp(blocks[0][piece], x, y, kCell, alpha); }
-
-int fontHeight(int font) { return kFonts[font]->height; }
+// piece 7 + n draws piece n in the garbage colour (a used-up hold).
+void drawPiece(int piece, int cx, int cy, int size, int alpha) {
+    if (piece < 0) return;
+    const bool grey = piece > 6;
+    if (grey) piece -= 7;
+    if (piece > 6) return;
+    uint16_t* shape = BlockEngine::getShape(piece, 0, savefile->settings.rotationSystem);
+    int x0 = 4, x1 = -1, y0 = 4, y1 = -1;
+    for (int i = 0; i < 16; i++) {
+        if (!shape[i]) continue;
+        x0 = min(x0, i % 4), x1 = max(x1, i % 4);
+        y0 = min(y0, i / 4), y1 = max(y1, i / 4);
+    }
+    const int ox = cx - (x1 - x0 + 1) * size / 2 - x0 * size;
+    const int oy = cy - (y1 - y0 + 1) * size / 2 - y0 * size;
+    for (int i = 0; i < 16; i++)
+        if (shape[i])
+            block(grey ? 7 : piece, ox + i % 4 * size, oy + i / 4 * size, alpha, size);
+    delete[] shape;
+}
 
 } // namespace psp
 
 bool pspMetrisRender(SDL_Renderer* renderer) {
     const bool wanted = pspGameFrame;
     pspGameFrame = false;
-    if (!out) createTextures(renderer);
+    prepare(renderer);
+    if (psp::renderScreen()) return true;
     if (!wanted || !covers()) return psp::renderMenu();
 
-    psp::clear(kBackground);
+    psp::clear(theme().background);
     drawWell();
     drawSides();
 
     int y = 90;
     for (const FloatText& t : floatingList) {
-        centered(VALUE, t.text, y - t.timer / 8, kValue);
+        centredText(psp::kValue_, t.text, 240, y - t.timer / 8, theme().value);
         y += 20;
     }
-    if (pspCountdown) centered(BIG, pspCountdown, 100, kValue);
-    if (demo) psp::drawText(CAPTION, "DEMO", 8, 6, kLabel);
+    if (pspCountdown) centredText(psp::kBig, pspCountdown, 240, 100, theme().value);
+    if (demo) drawText(kCaption, "DEMO", 8, 254, theme().label);
+    if (handlingTest) drawText(kCaption, "START: back", 8, 254, theme().label);
+    if (savefile->settings.showFPS)
+        drawText(kCaption, "FPS " + std::to_string((int)(fps + 0.5f)), 438, 6, theme().label);
     return true;
 }
 #endif

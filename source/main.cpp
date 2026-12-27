@@ -1,3 +1,6 @@
+#ifdef PSP
+#include "psp_text.h"
+#endif
 #include "sceneModes.hpp"
 #include <string>
 
@@ -383,6 +386,10 @@ std::string nameInput(int place, bool* cancelled) {
 
     MenuKeys k = savefile->settings.menuKeys;
 
+#ifdef PSP
+    pspNameRow = nameHeight;
+#endif
+
     while (closed()) {
         vsync();
 
@@ -752,6 +759,9 @@ std::string nameInput(int place, bool* cancelled) {
         sprite_hide(cursorSprites[i]);
 
     clearText();
+#ifdef PSP
+    pspNameRow = -1;
+#endif
 
 #if defined(ANDROID)
     stopTextInput();

@@ -90,6 +90,7 @@ bool onStates = false;
 
 #ifdef PSP
 #include "psp_metris.h"
+#include "psp_ui.h"
 #endif
 
 int clearTimer = 0;
@@ -4112,8 +4113,12 @@ void GameScene::update() {
         if (handlingTest) {
 #ifndef MULTIBOOT
             handlingTest = false;
+            #ifdef PSP
+            changeScene([]() { return pspSettingsScreen(1); }, Transitions::FADE);
+#else
             changeScene([]() { return new HandlingOptionScene(); },
                         Transitions::FADE);
+#endif
 #endif
         } else if (replaying) {
             injectReplayEndStats();

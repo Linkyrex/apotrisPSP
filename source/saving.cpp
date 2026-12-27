@@ -301,6 +301,9 @@ GameKeys getDefaultGameKeys() {
         .zone = KEY_SELECT,
     };
 
+#ifdef PSP
+    k.rotateCCW |= KEY_SQUARE;
+#endif
 #if defined(GBA) || defined(N3DS) || defined(PSP)
     k.hold |= KEY_L;
 #endif

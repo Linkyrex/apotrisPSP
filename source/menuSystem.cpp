@@ -1,3 +1,6 @@
+#ifdef PSP
+#include "psp_ui.h"
+#endif
 #include "def.h"
 #include "logging.h"
 #include "menu.h"
@@ -75,6 +78,10 @@ void switchScene() {
         loadPalette(0, 0, preTransitionPalette, 512);
 
     delete scene;
+#ifdef PSP
+    // Only now: the old screen is drawn once more during the fade.
+    pspTextReset();
+#endif
     scene = factory();
     scene->init();
 
@@ -142,6 +149,16 @@ void sceneSwitcher(const std::string& str) {
 #ifndef MULTIBOOT
     if (str == "Play") {
         changeScene([]() { return new ModeListScene(); }, Transitions::FADE);
+#ifdef PSP
+    } else if (str == "Settings") {
+        changeScene([]() { return pspSettingsScreen(); }, Transitions::FADE);
+    } else if (str == "Skin Editor") {
+        changeScene([]() -> Scene* { return pspSkinScreen(); }, Transitions::FADE);
+    } else if (str == "Color Editor") {
+        changeScene([]() { return pspColourScreen(); }, Transitions::FADE);
+    } else if (str == "Links") {
+        changeScene([]() { return pspLinksScreen(); }, Transitions::FADE);
+#endif
     } else if (str == "Settings") {
         if (previousSettings == nullptr)
             previousSettings = std::make_unique<Settings>();

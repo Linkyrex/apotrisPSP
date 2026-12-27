@@ -14,7 +14,6 @@
 #include "psp_draw.h"
 #include "psp_text.h"
 #include "scene.hpp"
-#include "sceneGraphics.hpp"
 #include "sceneModes.hpp"
 #include "text.h"
 
@@ -49,6 +48,16 @@ void pspTextSmall(const std::string& text, int x, int y, int color) {
     smallText.push_back({text, x, y, color});
 }
 void pspTextClearSmall() { smallText.clear(); }
+int pspNameRow = -1;
+
+void pspTextReset() {
+    pspNameRow = -1;
+    words.clear();
+    slowWords.clear();
+    placed.clear();
+    smallText.clear();
+    std::memset(grid, 0, sizeof(grid));
+}
 
 namespace psp {
 
@@ -59,9 +68,12 @@ int sx(int x) { return x * 2; }
 int sy(int y) { return y * 17 / 10; }
 
 Rgb shade(int palette) {
-    if (palette >= 15) return kValue;
-    if (palette == 14) return kLabel;
-    return {96, 99, 110};
+    const Theme& look = theme();
+    if (palette >= 15) return look.value;
+    if (palette == 14) return look.label;
+    const auto mid = [](int a, int b) { return (Uint8)((a + b) / 2); };
+    return {mid(look.label.r, look.background.r), mid(look.label.g, look.background.g),
+            mid(look.label.b, look.background.b)};
 }
 
 // Keeps the original alignment although the new font has other widths.
@@ -76,7 +88,7 @@ void place(int font, const std::string& text, int x, int y, int gbaWidth, Rgb co
 }
 
 void backdrop() {
-    clear(kBackground);
+    clear(theme().background);
     static int frame = 0;
     frame++;
     static const int kShapes[7][4][2] = {
@@ -126,7 +138,7 @@ void wrapped(const std::string& text, int y) {
     }
     y -= (int)(lines.size() - 1) * 13;
     for (const std::string& line : lines) {
-        drawText(kCaption, line, 240 - textWidth(kCaption, line) / 2, y, kLabel);
+        drawText(kCaption, line, 240 - textWidth(kCaption, line) / 2, y, theme().label);
         y += 13;
     }
 }
@@ -136,8 +148,8 @@ void cursor() {
     const OBJ_ATTR* left = &obj_buffer[1];
     if (!left->enabled || left->tile_start != 7 * 16) return;
     const int y = sy(left->y + 9);
-    fill(36, y - 12, 408, 24, {62, 66, 82});
-    fill(36, y - 12, 4, 24, {181, 125, 255});
+    fill(36, y - 12, 408, 24, theme().highlight);
+    fill(36, y - 12, 4, 24, theme().accent);
 }
 
 void tileText() {
@@ -154,6 +166,15 @@ void tileText() {
                     c = tile.index + 32;
                     palette = tile.palette;
                 }
+            }
+            if (row == pspNameRow) {
+                // The name field: one slot per tile, so the cursor lines up.
+                if (c) {
+                    const std::string letter(1, (char)c);
+                    drawText(kRow, letter, sx(col * 8) + 8 - textWidth(kRow, letter) / 2,
+                             sy(row * 8) + sy(4) - fontHeight(kRow) / 2, shade(palette));
+                }
+                continue;
             }
             if (c) {
                 if (run.empty()) start = col;
@@ -195,7 +216,7 @@ bool covers() {
     if (dynamic_cast<GameScene*>(scene)) return pspOverlayMenu > 0;
     return dynamic_cast<TitleScene*>(scene) || dynamic_cast<SimpleListScene*>(scene) ||
            dynamic_cast<OptionListScene*>(scene) || dynamic_cast<ConfirmSaveScene*>(scene) ||
-           dynamic_cast<CreditsScene*>(scene) || dynamic_cast<GraphicsScene*>(scene);
+           dynamic_cast<CreditsScene*>(scene);
 }
 
 } // namespace
@@ -219,7 +240,7 @@ bool renderMenu() {
                 ++w;
             }
         }
-        drawText(kValue_, prompt, 240 - textWidth(kValue_, prompt) / 2, 180, kValue);
+        drawText(kValue_, prompt, 240 - textWidth(kValue_, prompt) / 2, 180, theme().value);
     }
 
     for (const Word& w : shown) {
@@ -233,7 +254,7 @@ bool renderMenu() {
     }
     tileText();
     for (const Small& s : smallText)
-        drawText(kCaption, s.text, sx(s.x), sy(s.y), s.color == 1 ? shade(13) : kValue);
+        drawText(kCaption, s.text, sx(s.x), sy(s.y), s.color == 1 ? shade(13) : theme().value);
     return true;
 }
 

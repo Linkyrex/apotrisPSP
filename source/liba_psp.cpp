@@ -1,5 +1,6 @@
 #ifdef PSP
 
+#include "psp_config.h"
 #include "platform.hpp"
 
 #include <algorithm>
@@ -44,8 +45,9 @@ static uint32_t buttonsOf(uint32_t key) {
 uint32_t translateButtons(uint32_t buttons) {
     uint32_t result = 0;
     if (buttons & PSP_CTRL_CROSS) result |= KEY_A;
-    // Square doubles Circle: the other rotation direction from Cross.
-    if (buttons & (PSP_CTRL_CIRCLE | PSP_CTRL_SQUARE)) result |= KEY_B;
+    if (buttons & PSP_CTRL_CIRCLE) result |= KEY_B;
+    if (buttons & PSP_CTRL_SQUARE) result |= KEY_SQUARE;
+    if (buttons & PSP_CTRL_TRIANGLE) result |= KEY_TRIANGLE;
     if (buttons & PSP_CTRL_LTRIGGER) result |= KEY_L;
     if (buttons & PSP_CTRL_RTRIGGER) result |= KEY_R;
     if (buttons & PSP_CTRL_UP) result |= KEY_UP;
@@ -219,7 +221,13 @@ void loadSavefile() {
     for (int key : {k.moveLeft, k.moveRight, k.rotateCCW, k.rotateCW,
                     k.rotate180, k.softDrop, k.hardDrop, k.zone})
         bound |= buttonsOf(key);
-    if (k.hold == KEY_R && !(bound & KEY_L)) k.hold |= KEY_L;
+    if (!psp::config().buttonsAdded) {
+        if (k.hold == KEY_R && !(bound & KEY_L)) k.hold |= KEY_L;
+        // Likewise Square as a second button for turning left.
+        if (k.rotateCCW == KEY_B && !(bound & KEY_SQUARE)) k.rotateCCW |= KEY_SQUARE;
+        psp::config().buttonsAdded = 1;
+        psp::saveConfig();
+    }
 }
 
 void saveSavefile() {
@@ -245,7 +253,7 @@ std::map<int, std::string> keyToString = {
     {KEY_A, "Cross"}, {KEY_B, "Circle"}, {KEY_L, "L"},
     {KEY_R, "R"}, {KEY_SELECT, "Select"}, {KEY_START, "Start"},
     {KEY_LEFT, "Left"}, {KEY_UP, "Up"}, {KEY_RIGHT, "Right"},
-    {KEY_DOWN, "Down"},
+    {KEY_DOWN, "Down"}, {KEY_SQUARE, "Square"}, {KEY_TRIANGLE, "Triangle"},
 };
 
 #endif

@@ -19,6 +19,8 @@
 #define KEY_RIGHT (1u << 7)
 #define KEY_SELECT (1u << 8)
 #define KEY_START (1u << 9)
+#define KEY_SQUARE (1u << 10)
+#define KEY_TRIANGLE (1u << 11)
 #define KEY_FULL 0xffffffffu
 
 extern void updateWindow(uint8_t* framebuffer);

@@ -1,0 +1,47 @@
+#pragma once
+// The PSP look: themes, block styles and the two editors' data. Kept in its own
+// file so Apotris's save format is left alone.
+#include <SDL2/SDL.h>
+#include <cstdint>
+
+namespace psp {
+
+struct Rgb { Uint8 r, g, b; };
+
+struct Theme {
+    const char* name;
+    Rgb background, highlight, well, line, label, value, accent;
+    Rgb piece[7]; // I J L O S T Z
+    Rgb garbage;
+};
+
+constexpr int kSkinSize = 12;
+enum { kColourSlots = 9 };      // seven pieces, background, playfield
+enum { kStyleGloss, kStyleFlat, kStyleBevel, kStyleOutline, kStyleDot, kStyleCustom, kStyleCount };
+enum { kGhostOutline, kGhostShade, kGhostOff, kGhostCount };
+
+struct Config {
+    char magic[4];
+    uint8_t theme, style, ghost, grid;
+    uint8_t ownColours, ownSkin; // the player has made these
+    uint8_t buttonsAdded;        // Square and L were added to an older save once
+    uint8_t colours[kColourSlots][3];
+    uint8_t skin[kSkinSize][kSkinSize]; // 0 empty, 1 base, 2 light, 3 shine, 4 dark, 5 edge
+};
+
+Config& config();
+void saveConfig();
+
+int themeCount();             // presets plus "Custom", which is last
+const Theme& theme();         // the chosen one
+const Theme& themeAt(int i);
+extern int lookVersion;       // bumped when textures must be rebuilt
+inline void lookChanged() { lookVersion++; }
+
+// The colour a skin value takes on a piece of the given colour.
+Rgb skinColour(Rgb base, int value);
+
+// Fills a skin with one of the built-in styles, as a starting point.
+void skinFromStyle(uint8_t skin[kSkinSize][kSkinSize], int style);
+
+} // namespace psp

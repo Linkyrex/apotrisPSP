@@ -271,6 +271,10 @@ public:
     std::function<Scene*()> previousScene() { return []{ return new SettingsScene(); }; };
 };
 
+#ifdef PSP
+Scene* pspSettingsScreen(int tab);
+#endif
+
 class TrackListScene : public OptionListScene {
 public:
     bool suspendsMatchmaking() const override { return true; }
@@ -312,7 +316,13 @@ public:
     void init();
     bool control();
 
+#ifdef PSP
+    std::function<Scene*()> previousScene() {
+        return [] { return pspSettingsScreen(3); };
+    }
+#else
     std::function<Scene*()> previousScene() { return []{ return new AudioOptionScene(); }; };
+#endif
 
     std::string getDescription();
 

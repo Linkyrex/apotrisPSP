@@ -10,6 +10,8 @@ void pspTextShow(const void* sprite, int tiles);               // word sprite pl
 void pspTextTile(int x, int y, uint32_t value);                // text tile layer
 void pspTextSmall(const std::string& text, int x, int y, int color); // pixel text
 void pspTextClearSmall();
+extern int pspNameRow;                                  // letters here sit in fixed slots
+void pspTextReset();                                   // a new screen starts
 
 // Set while the pause menu or the results screen runs.
 extern int pspOverlayMenu;

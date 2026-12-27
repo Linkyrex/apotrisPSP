@@ -15,9 +15,25 @@ hidden). The 4.2.0 build has so far only been tested in the PPSSPP emulator.
 The game logic is Apotris's; what you see is drawn for the PSP's 480x272
 screen, in the style of Metris: pixel-exact block textures and a real font
 ([Nunito](https://github.com/googlefonts/nunito), SIL OFL, `psp-font/OFL.txt`)
-for the game, menus, pause and results. Big Mode, CPU Battle, Zone, the skin
-and colour editors and the QR code pages still use the original pixel art.
-Skin and background settings only affect those.
+for every mode (including Big Mode, Zone and CPU Battle), the menus, pause and
+results.
+
+**Settings** is one screen with five pages (L / R): Game, Handling, Look, Sound
+and Controls. Every row has a one-line explanation; START on the Handling page
+lets you try it.
+
+**Look** has the themes Metris, Midnight, Neon, Paper, Sunset, Mono, Apotris
+(the original piece colors) and your own, five block styles plus your own,
+ghost and grid options.
+
+- **Color Editor**: red, green and blue for each piece, the background and the
+  playfield; can start from any theme.
+- **Block Editor** (Skin Editor): paint a 12x12 block in shades of the piece
+  color.
+
+The look is stored in `ms0:/PSP/SAVEDATA/APOTRIS/psp.cfg`; the Apotris save is
+unchanged. The original background, skin and palette settings are replaced by
+these.
 
 ## Install
 
@@ -31,7 +47,7 @@ Save data is written to `PSP/SAVEDATA/APOTRIS/`.
 
 - D-pad or analog stick: move / menu navigation
 - Cross: confirm / rotate right
-- Circle or Square: cancel / rotate left
+- Circle: back / rotate left (Square also rotates left)
 - L or R: hold (all controls are rebindable in-game)
 - Start: pause
 - Select: secondary menu action
