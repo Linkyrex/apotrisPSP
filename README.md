@@ -24,7 +24,8 @@ it looks and handles on a PSP:
   (the original piece colors) and your own
 - Seven skins (Gloss, Flat, Bevel, Outline, Dot, Round, Full), plus your own:
   copy one in the skin editor and paint on it
-- A color editor for pieces, background and playfield
+- A separate menu theme, if you like the menus different from the game
+- A color editor for pieces, background, playfield and the menu colors
 - One clear settings screen (Game, Handling, Look, Sound, Controls) with a line
   of help for every setting
 - PSP controls: hold on L or R, rotate on Circle or Square, analog stick

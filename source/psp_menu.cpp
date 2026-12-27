@@ -69,7 +69,7 @@ int sx(int x) { return x * 2; }
 int sy(int y) { return y * 17 / 10; }
 
 Rgb shade(int palette) {
-    const Theme& look = theme();
+    const Theme& look = menuTheme();
     if (palette >= 15) return look.value;
     if (palette == 14) return look.label;
     const auto mid = [](int a, int b) { return (Uint8)((a + b) / 2); };
@@ -89,7 +89,7 @@ void place(int font, const std::string& text, int x, int y, int gbaWidth, Rgb co
 }
 
 void backdrop() {
-    clear(theme().background);
+    clear(menuTheme().background);
     static int frame = 0;
     frame++;
     static const int kShapes[7][4][2] = {
@@ -139,7 +139,7 @@ void wrapped(const std::string& text, int y) {
     }
     y -= (int)(lines.size() - 1) * 13;
     for (const std::string& line : lines) {
-        drawText(kCaption, line, 240 - textWidth(kCaption, line) / 2, y, theme().label);
+        drawText(kCaption, line, 240 - textWidth(kCaption, line) / 2, y, menuTheme().label);
         y += 13;
     }
 }
@@ -149,8 +149,8 @@ void cursor() {
     const OBJ_ATTR* left = &obj_buffer[1];
     if (!left->enabled || left->tile_start != 7 * 16) return;
     const int y = sy(left->y + 9);
-    fill(36, y - 12, 408, 24, theme().highlight);
-    fill(36, y - 12, 4, 24, theme().accent);
+    fill(36, y - 12, 408, 24, menuTheme().highlight);
+    fill(36, y - 12, 4, 24, menuTheme().accent);
 }
 
 void tileText() {
@@ -224,7 +224,7 @@ bool covers() {
 void titleScreen() {
     static int frame = 0;
     frame++;
-    const Theme& look = theme();
+    const Theme& look = menuTheme();
     backdrop();
     logo(52);
     const std::string edition = "P S P   E D I T I O N";
@@ -264,7 +264,7 @@ bool renderMenu() {
     }
     tileText();
     for (const Small& s : smallText)
-        drawText(kCaption, s.text, sx(s.x), sy(s.y), s.color == 1 ? shade(13) : theme().value);
+        drawText(kCaption, s.text, sx(s.x), sy(s.y), s.color == 1 ? shade(13) : menuTheme().value);
     return true;
 }
 

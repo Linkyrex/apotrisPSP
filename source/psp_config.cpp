@@ -163,7 +163,8 @@ Config& config() {
             if (version < 3 && read.style == 5) read.style = kStyleCustom;
             read.magic[3] = '3';
             if (version >= 1 && version <= 3 && read.theme < themeCount() &&
-                read.style < kStyleCount && read.ghost < kGhostCount)
+                read.style < kStyleCount && read.ghost < kGhostCount &&
+                read.menuTheme <= themeCount())
                 current = read;
         }
         std::fclose(f);
@@ -200,6 +201,35 @@ const Theme& themeAt(int i) {
 }
 
 const Theme& theme() { return themeAt(config().theme); }
+
+int menuThemeCount() { return themeCount() + 1; }
+
+const char* menuThemeName(int i) {
+    if (i == 0) return "Same as game";
+    return i == themeCount() ? "Custom" : kPresets[i - 1].name;
+}
+
+const Theme& menuThemeAt(int i) {
+    if (i == 0) return theme();
+    if (i < themeCount()) return kPresets[i - 1];
+    static Theme own;
+    own = theme();
+    const auto of = [](int slot) {
+        const uint8_t* v = config().menuColours[slot];
+        return Rgb{v[0], v[1], v[2]};
+    };
+    own.background = of(0);
+    own.highlight = of(1);
+    own.accent = of(2);
+    own.value = of(3);
+    const Rgb bg = own.background;
+    const bool light = bg.r * 3 + bg.g * 6 + bg.b > 1280;
+    own.label = toward(own.value, light ? 255 : 0, 35);
+    own.well = toward(bg, light ? 255 : 0, 40);
+    return own;
+}
+
+const Theme& menuTheme() { return menuThemeAt(config().menuTheme); }
 
 } // namespace psp
 #endif

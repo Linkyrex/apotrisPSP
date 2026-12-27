@@ -23,6 +23,7 @@
 
 using psp::kCaption;
 using psp::kRow;
+using psp::menuTheme;
 using psp::theme;
 
 void PspScreen::init() {
@@ -58,12 +59,12 @@ std::function<Scene*()> PspScreen::previousScene() {
 namespace {
 
 void header(const std::string& title) {
-    psp::clear(theme().background);
-    psp::drawText(psp::kValue_, title, 16, 4, theme().value);
+    psp::clear(menuTheme().background);
+    psp::drawText(psp::kValue_, title, 16, 4, menuTheme().value);
 }
 
 void footer(const std::string& hint) {
-    psp::centredText(kCaption, hint, 240, 255, theme().label);
+    psp::centredText(kCaption, hint, 240, 255, menuTheme().label);
 }
 
 // The playfield corner shown next to the look settings and in the editors.
@@ -234,6 +235,9 @@ void SettingsScreen::build() {
         rows = {
             look("Color theme", "Colors of the whole game. Custom is your own; Apotris has the original ones.", c.theme, psp::themeCount(),
                  [](int i) { return std::string(psp::themeAt(i).name); }),
+            look("Menu theme", "Colors of menus and settings only. Custom is made in the color editor.",
+                 c.menuTheme, psp::menuThemeCount(),
+                 [](int i) { return std::string(psp::menuThemeName(i)); }),
             look("Skin", "Shape of the blocks. Custom is your own, made in the skin editor.", c.style, psp::kStyleCount,
                  [](int i) { return std::string(psp::styleName(i)); }),
             look("Ghost piece", "The shadow that shows where the piece will land.", c.ghost, psp::kGhostCount,
@@ -343,7 +347,7 @@ void SettingsScreen::input() {
 }
 
 void SettingsScreen::render() {
-    const psp::Theme& t = theme();
+    const psp::Theme& t = menuTheme();
     psp::clear(t.background);
     int x = 16;
     for (int i = 0; i < kTabs; i++) {
@@ -401,18 +405,22 @@ public:
         PspScreen::init();
         psp::Config& c = psp::config();
         previous = c.theme;
-        if (!c.ownColours) copy(psp::themeAt(c.theme)); // start from what is on screen
-        c.theme = psp::themeCount() - 1;
-        psp::lookChanged();
+        previousMenu = c.menuTheme;
+        // Start from what is on screen.
+        if (!c.ownMenu) copyMenu(psp::menuTheme());
+        if (!c.ownColours) copyGame(psp::theme());
+        show();
     }
 
     void render() override {
-        static const char* const kSlots[] = {"I piece", "J piece", "L piece", "O piece", "S piece",
-                                             "T piece", "Z piece", "Background", "Playfield"};
-        const psp::Theme& t = theme();
+        static const char* const kSlots[] = {
+            "I piece", "J piece",  "L piece",   "O piece",   "S piece",
+            "T piece", "Z piece",  "Background", "Playfield", "Menu background",
+            "Menu bar", "Menu accent", "Menu text"};
+        const psp::Theme& t = menuTheme();
         psp::Config& c = psp::config();
-        header("Color editor: your own theme");
-        const std::string rowText[] = {kSlots[slot], "Red", "Green", "Blue", "Copy from theme"};
+        header(menu() ? "Color editor: your own menu" : "Color editor: your own theme");
+        const uint8_t* colour = value();
         for (int i = 0; i < 5; i++) {
             const int y = 40 + i * 34;
             if (i == row) {
@@ -421,12 +429,13 @@ public:
             }
             const psp::Rgb ink = i == row ? t.value : t.label;
             if (i == 0) {
-                psp::drawText(psp::kValue_, "<  " + rowText[0] + "  >", 30, y, ink);
-                psp::fill(264, y, 40, 22, {c.colours[slot][0], c.colours[slot][1], c.colours[slot][2]});
+                psp::drawText(psp::kValue_, std::string("<  ") + kSlots[slot] + "  >", 30, y, ink);
+                psp::fill(264, y, 40, 22, {colour[0], colour[1], colour[2]});
             } else if (i < 4) {
+                static const char* const kNames[] = {"Red", "Green", "Blue"};
                 static const psp::Rgb kBar[] = {{235, 80, 80}, {80, 205, 110}, {90, 140, 255}};
-                const int v = c.colours[slot][i - 1];
-                psp::drawText(kRow, rowText[i], 30, y + 3, ink);
+                const int v = colour[i - 1];
+                psp::drawText(kRow, kNames[i - 1], 30, y + 3, ink);
                 psp::fill(96, y + 7, 180, 8, t.well);
                 psp::fill(96, y + 7, v * 180 / 255, 8, kBar[i - 1]);
                 psp::fill(94 + v * 180 / 255, y + 3, 4, 16, t.value);
@@ -436,9 +445,19 @@ public:
                 psp::drawText(kRow, std::string("<  ") + psp::themeAt(source).name + "  >", 130, y + 3, ink);
             }
         }
-        preview(348, 40);
-        psp::centredText(kCaption, row == 4 ? "Cross copies that theme's colors here, to start from."
-                                            : "Changing a color selects your theme, Custom.", 240, 232, t.value);
+        if (menu()) { // a small menu to judge the colours by
+            psp::drawText(kRow, "Play", 376, 70, t.label);
+            psp::fill(340, 94, 120, 22, t.highlight);
+            psp::fill(340, 94, 3, 22, t.accent);
+            psp::drawText(kRow, "Settings", 362, 96, t.value);
+            psp::drawText(kRow, "Stats", 374, 122, t.label);
+        } else {
+            preview(348, 40);
+        }
+        const char* note = row == 4 ? "Cross copies that theme's colors here, to start from."
+                           : menu() ? "Changing a color selects the menu theme Custom."
+                                    : "Changing a color selects your theme, Custom.";
+        psp::centredText(kCaption, note, 240, 232, t.value);
         footer("Up / Down: choose    Left / Right: change    Circle: save and back");
     }
 
@@ -450,24 +469,31 @@ protected:
             sfx(SFX_MENUMOVE);
         }
         const int dir = right - left;
-        if (dir && row == 0) slot = (slot + dir + psp::kColourSlots) % psp::kColourSlots;
+        constexpr int kAll = psp::kColourSlots + psp::kMenuSlots;
+        if (dir && row == 0) {
+            slot = (slot + dir + kAll) % kAll;
+            show();
+        }
         if (dir && row >= 1 && row <= 3) {
-            uint8_t& v = c.colours[slot][row - 1];
+            uint8_t& v = value()[row - 1];
             v = max(0, min(255, v + dir * (v == 255 && dir < 0 ? 7 : 8)));
             use();
         }
-        if (dir && row == 4) source = (source + dir + psp::themeCount() - 1) % (psp::themeCount() - 1);
+        const int presets = psp::themeCount() - 1;
+        if (dir && row == 4) source = (source + dir + presets) % presets;
         if (dir) sfx(SFX_MENUMOVE);
         if (row == 4 && key_hit(KEY_A)) {
-            copy(psp::themeAt(source));
+            if (menu())
+                copyMenu(psp::themeAt(source));
+            else
+                copyGame(psp::themeAt(source));
             use();
             sfx(SFX_MENUCONFIRM);
         }
         if (key_hit(KEY_B)) {
-            if (!changed) {
-                c.theme = previous;
-                psp::lookChanged();
-            }
+            c.theme = changed ? psp::themeCount() - 1 : previous;
+            c.menuTheme = menuChanged ? psp::themeCount() : previousMenu;
+            psp::lookChanged();
             psp::saveConfig();
             sfx(SFX_MENUCANCEL);
             changeScene(previousScene(), Transitions::FADE);
@@ -475,18 +501,40 @@ protected:
     }
 
 private:
-    int row = 0, slot = 0, source = 0, previous = 0;
-    bool fromSettings, changed = false;
-    static void copy(const psp::Theme& from) {
+    int row = 0, slot = 0, source = 0, previous = 0, previousMenu = 0;
+    bool fromSettings, changed = false, menuChanged = false;
+
+    bool menu() const { return slot >= psp::kColourSlots; }
+    uint8_t* value() {
+        return menu() ? psp::config().menuColours[slot - psp::kColourSlots]
+                      : psp::config().colours[slot];
+    }
+    // What is being edited is what is shown.
+    void show() {
         psp::Config& c = psp::config();
-        for (int i = 0; i < psp::kColourSlots; i++) {
-            const psp::Rgb v = i < 7 ? from.piece[i] : i == 7 ? from.background : from.well;
-            c.colours[i][0] = v.r, c.colours[i][1] = v.g, c.colours[i][2] = v.b;
-        }
+        c.theme = !menu() || changed ? psp::themeCount() - 1 : previous;
+        c.menuTheme = menu() || menuChanged ? psp::themeCount() : previousMenu;
+        psp::lookChanged();
+    }
+    static void set(uint8_t* to, psp::Rgb v) { to[0] = v.r, to[1] = v.g, to[2] = v.b; }
+    static void copyGame(const psp::Theme& from) {
+        for (int i = 0; i < psp::kColourSlots; i++)
+            set(psp::config().colours[i],
+                i < 7 ? from.piece[i] : i == 7 ? from.background : from.well);
+    }
+    static void copyMenu(const psp::Theme& from) {
+        const psp::Rgb v[] = {from.background, from.highlight, from.accent, from.value};
+        for (int i = 0; i < psp::kMenuSlots; i++) set(psp::config().menuColours[i], v[i]);
     }
     void use() {
-        changed = true;
-        psp::config().ownColours = 1;
+        psp::Config& c = psp::config();
+        if (menu()) {
+            menuChanged = true;
+            c.ownMenu = 1;
+        } else {
+            changed = true;
+            c.ownColours = 1;
+        }
         psp::lookChanged();
     }
 };
@@ -515,15 +563,16 @@ public:
 
     void render() override {
         static const char* const kShades[] = {"Empty", "Color", "Light", "Shine", "Shadow", "Edge"};
-        const psp::Theme& t = theme();
+        const psp::Theme& t = menuTheme();
+        const psp::Theme& game = theme();
         psp::Config& c = psp::config();
         header("Skin editor: your own skin");
         constexpr int x0 = 20, y0 = 32, cell = 16;
-        psp::fill(x0 - 2, y0 - 2, psp::kSkinSize * cell + 3, psp::kSkinSize * cell + 3, t.well);
+        psp::fill(x0 - 2, y0 - 2, psp::kSkinSize * cell + 3, psp::kSkinSize * cell + 3, game.well);
         for (int y = 0; y < psp::kSkinSize; y++)
             for (int x = 0; x < psp::kSkinSize; x++)
                 psp::fill(x0 + x * cell, y0 + y * cell, cell - 1, cell - 1,
-                          c.skin[y][x] ? psp::skinColour(t.piece[5], c.skin[y][x]) : t.line);
+                          c.skin[y][x] ? psp::skinColour(game.piece[5], c.skin[y][x]) : game.line);
         if (line < psp::kSkinSize) {
             const int cx = x0 + column * cell, cy = y0 + line * cell;
             psp::fill(cx - 2, cy - 2, cell + 3, 2, t.value);
@@ -536,7 +585,7 @@ public:
         for (int i = 0; i < 6; i++) {
             const int y = 50 + i * 24;
             if (i == shade) psp::fill(228, y - 2, 100, 22, t.highlight);
-            psp::fill(232, y, 18, 18, i ? psp::skinColour(t.piece[5], i) : t.well);
+            psp::fill(232, y, 18, 18, i ? psp::skinColour(game.piece[5], i) : game.well);
             psp::drawText(kRow, kShades[i], 258, y, i == shade ? t.value : t.label);
         }
         preview(348, 40);
@@ -637,7 +686,7 @@ public:
     }
 
     void render() override {
-        const psp::Theme& t = theme();
+        const psp::Theme& t = menuTheme();
         header("Apotris PSP Edition");
         const auto block = [&t](int y, const char* title, std::initializer_list<const char*> lines) {
             psp::fill(16, y + 2, 3, 13 + 14 * (int)lines.size(), t.accent);
