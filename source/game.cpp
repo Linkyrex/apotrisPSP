@@ -2089,16 +2089,26 @@ void screenShake() {
 
     if (savefile->settings.screenShakeType == 0) {
         if (shake) {
+#ifdef PSP
+            // Settles twice as fast as on the GBA.
+            constexpr int step = 2;
+#else
+            constexpr int step = 1;
+#endif
             if (shake > 0)
-                shake--;
+                shake = max(shake - step, 0);
             else
-                shake++;
+                shake = min(shake + step, 0);
             shake *= -1;
         }
 
     } else if (savefile->settings.screenShakeType == 1) {
         shake = fx2int(shakeBuff);
+#ifdef PSP
+        const FIXED deccel = float2fx(0.768 * 0.768);
+#else
         const FIXED deccel = float2fx(0.768);
+#endif
         if (shakeBuff) {
 
             shakeBuff = fxmul(shakeBuff, deccel);

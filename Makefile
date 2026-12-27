@@ -3,7 +3,7 @@
 TARGET = apotris_psp
 
 GAME_CPP = audio_files blockEngine bot descriptions flashSaves game gbp_logo \
-	interrupt liba_pc liba_psp psp_audio psp_metris main menuSystem menus multiplayer \
+	interrupt liba_pc liba_psp psp_audio psp_menu psp_metris main menuSystem menus multiplayer \
 	multiplayerClasses music prng saving scene screenAudio screenControls \
 	screenCredits screenGraphics screenHandling screenLinks screenPlayOptions \
 	screenSkinEditor screenColorEditor screenTitle sprites tetromino text \

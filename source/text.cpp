@@ -6,6 +6,9 @@
 #include <utility>
 
 #include "font1tiles_bin.h"
+#ifdef PSP
+#include "psp_text.h"
+#endif
 
 static int allocatedTiles = 0;
 const int allocateStart = 124;
@@ -63,6 +66,9 @@ void aprintColor(std::string str, int x, int y, int palette) {
 }
 
 void clearText() {
+#ifdef PSP
+    pspTextClearSmall();
+#endif
     clearTilemap(29);
     clearTiles(2, allocateStart, allocatedTiles);
     allocatedTiles = 0;
@@ -97,6 +103,9 @@ void setSmallTextArea(int tid, int startX, int startY, int endX, int endY) {
 }
 
 void clearSmallText() {
+#ifdef PSP
+    pspTextClearSmall();
+#endif
     if (textArea == nullptr)
         return;
     clearTiles(2, textArea->tileId,
@@ -120,6 +129,10 @@ IWRAM_CODE void aprints(std::string str, int x, int y,
                         int colorIndex) { // x and y are pixel
     if (textArea == nullptr)
         return;
+
+#ifdef PSP
+    pspTextSmall(str, textArea->startX * 8 + x, textArea->startY * 8 + y, colorIndex);
+#endif
 
     const bool shadow = (colorIndex == 2);
 
@@ -256,6 +269,9 @@ int getVariableWidth(std::string str) {
 void naprint(std::string str, int x, int y) { naprintColor(str, x, y, 15); }
 
 void naprintColor(std::string str, int x, int y, int palette) {
+#ifdef PSP
+    pspTextSmall(str, x, y, 2);
+#endif
     // calculate tiles needed to write word
     const int len = str.size();
 

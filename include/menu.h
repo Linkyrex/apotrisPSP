@@ -10,6 +10,10 @@
 
 #define MAX_WORD_SPRITES 12
 
+#ifdef PSP
+#include "psp_text.h"
+#endif
+
 class WordSprite {
 public:
     std::string text = "";
@@ -33,6 +37,10 @@ public:
     const int startDelayMax = 10;
 
     void show(int x, int y, int palette) {
+#ifdef PSP
+        pspTextShow(sprites[0], startTiles);
+        pspTextWord(startTiles, text);
+#endif
         int tempX = x - (scroll & 0x7);
 
         if (savefile->settings.aspectRatio == 1 && !(scroll || slow)) {
@@ -60,6 +68,10 @@ public:
     }
 
     void show(int x, int y, int palette, FIXED scale) {
+#ifdef PSP
+        pspTextShow(sprites[0], startTiles);
+        pspTextWord(startTiles, text);
+#endif
         for (int i = 0; i < 3 * (1 + big) - big; i++) {
             int affId = id * 3 + i;
             sprite_unhide(sprites[i], 0);
@@ -124,6 +136,10 @@ public:
 
     void setTextSlow(std::string _text) {
         text = _text;
+#ifdef PSP
+        pspTextWord(startTiles, text);
+        pspTextWordSlow(startTiles, true);
+#endif
 
         slow = true;
         timer = 0;

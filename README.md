@@ -12,11 +12,12 @@ hidden). The 4.2.0 build has so far only been tested in the PPSSPP emulator.
 
 ## PSP view
 
-While a game is running it is drawn at the PSP's own 480x272 instead of as a
-scaled GBA picture: rounded blocks, hold and stats on the left, the queue on the
-right, in the style of Metris. Menus, pause and results keep the original pixel
-art (smoothly stretched to full screen), as do Big Mode, CPU Battle and Zone. The font is
-[Nunito](https://github.com/googlefonts/nunito) (SIL OFL, `psp-font/OFL.txt`).
+The game logic is Apotris's; what you see is drawn for the PSP's 480x272
+screen, in the style of Metris: pixel-exact block textures and a real font
+([Nunito](https://github.com/googlefonts/nunito), SIL OFL, `psp-font/OFL.txt`)
+for the game, menus, pause and results. Big Mode, CPU Battle, Zone, the skin
+and colour editors and the QR code pages still use the original pixel art.
+Skin and background settings only affect those.
 
 ## Install
 
@@ -28,7 +29,7 @@ Save data is written to `PSP/SAVEDATA/APOTRIS/`.
 
 ## Controls
 
-- D-pad: move / menu navigation
+- D-pad or analog stick: move / menu navigation
 - Cross: confirm / rotate right
 - Circle or Square: cancel / rotate left
 - L or R: hold (all controls are rebindable in-game)

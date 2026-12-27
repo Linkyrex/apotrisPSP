@@ -309,6 +309,10 @@ std::string modeToString(BlockEngine::Modes mode) {
 }
 
 void WordSprite::setText(const std::string& _text) {
+#ifdef PSP
+    pspTextWord(startTiles, _text);
+    pspTextWordSlow(startTiles, false);
+#endif
     if (_text == text)
         return;
 
@@ -331,6 +335,10 @@ void WordSprite::setTextNum(int n) {
     posprintf(buff, "%d", n);
 
     std::string _text = buff;
+#ifdef PSP
+    pspTextWord(startTiles, _text);
+    pspTextWordSlow(startTiles, false);
+#endif
     if (_text == text)
         return;
 

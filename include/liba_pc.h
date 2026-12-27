@@ -142,6 +142,10 @@ extern TLN_Bitmap spriteBitmap;
 
 extern u32 Sqrt(u32 n);
 
+#ifdef PSP
+#include "psp_text.h"
+#endif
+
 INLINE void setTile(int sbb, int x, int y, u32 value) {
 
     TLN_Tile t = new Tile();
@@ -152,6 +156,9 @@ INLINE void setTile(int sbb, int x, int y, u32 value) {
         y += 64;
 
     TLN_SetTilemapTile(tilemaps[sbb], y, x, t);
+#ifdef PSP
+    if (sbb == 29) pspTextTile(x, y, value);
+#endif
 
     delete t;
 }

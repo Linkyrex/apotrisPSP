@@ -70,6 +70,9 @@ const std::string modeOptionStrings[][5] = {
 #endif
 
 void GameScene::endScreen() {
+#ifdef PSP
+    const PspMenuGuard pspMenu;
+#endif
     const int optionsHeight = 11;
     int max = 3;
     int selection = 0;
@@ -682,6 +685,9 @@ void GameScene::showStats(bool moreStats, const std::string& time,
 }
 
 int GameScene::pauseMenu() {
+#ifdef PSP
+    const PspMenuGuard pspMenu;
+#endif
     pauseSong();
 
     int selection = 0;

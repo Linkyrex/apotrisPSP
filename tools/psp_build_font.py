@@ -5,7 +5,7 @@ Needs Pillow. The header is checked in, so building the game does not.
 """
 from PIL import Image, ImageDraw, ImageFont
 
-SIZES = [("Caption", 11), ("Value", 17), ("Big", 30)]
+SIZES = [("Caption", 11), ("Value", 17), ("Big", 30), ("Row", 13)]
 CHARS = [chr(c) for c in range(32, 127)]
 WIDTH = 512
 

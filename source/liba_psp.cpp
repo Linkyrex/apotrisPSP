@@ -86,9 +86,7 @@ void windowInit() {
     sceCtrlSetSamplingCycle(0);
     sceCtrlSetSamplingMode(PSP_CTRL_MODE_ANALOG);
 
-    // The GBA picture is doubled with hard edges and then scaled smoothly
-    // ("sharp bilinear"), so the uneven 1.7x pixel sizes disappear.
-    SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
+    SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "0");
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO) != 0) {
         running = false;
         return;
@@ -117,6 +115,11 @@ void key_poll() {
     SceCtrlData pad{};
     sceCtrlPeekBufferPositive(&pad, 1);
     currentKeys = translateButtons(pad.Buttons);
+    // The analog stick moves like the D-pad.
+    if (pad.Lx < 128 - 80) currentKeys |= KEY_LEFT;
+    if (pad.Lx > 128 + 80) currentKeys |= KEY_RIGHT;
+    if (pad.Ly < 128 - 96) currentKeys |= KEY_UP;
+    if (pad.Ly > 128 + 80) currentKeys |= KEY_DOWN;
 
     SDL_Event event;
     while (SDL_PollEvent(&event)) {
