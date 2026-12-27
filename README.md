@@ -10,7 +10,7 @@ no ROM.
 | | |
 |---|---|
 | ![Apotris PSP Edition start screen](docs/title.png) | ![Gameplay on PSP with hold, ghost piece and next queue](docs/game.png) |
-| ![PSP settings screen with themes](docs/look.png) | ![Color editor](docs/editor.png) |
+| ![PSP settings screen with themes](docs/look.png) | ![Skin editor](docs/editor.png) |
 
 ## What is new in the PSP Edition
 
