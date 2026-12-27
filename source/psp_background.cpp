@@ -1,6 +1,7 @@
 #ifdef PSP
 // The moving backgrounds. All of them stay dim so the game reads clearly, and
-// react a little: a swell on a hard drop, sparks from cleared lines.
+// answer to
+// cleared lines only, with sparks and a short swell.
 
 #include <cmath>
 #include <cstdlib>

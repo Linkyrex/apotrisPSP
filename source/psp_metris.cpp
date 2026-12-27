@@ -284,9 +284,9 @@ void drawWell() {
     delete[] shape;
 }
 
-// Watches the game for the moments the background answers to.
+// The background answers to cleared lines only, never to drops.
 void react() {
-    static bool wasClearing = false, wasShaking = false;
+    static bool wasClearing = false;
     const bool clearing = game->clearLock;
     if (clearing && !wasClearing) {
         const int cell = game->pawn.big ? 2 * kCell : kCell;
@@ -300,9 +300,7 @@ void react() {
         }
         if (lines) psp::backgroundPulse(0.4f + lines * 0.2f);
     }
-    if (shake != 0 && !wasShaking) psp::backgroundPulse(0.3f);
     wasClearing = clearing;
-    wasShaking = shake != 0;
 }
 
 void meter(int x, int value, int full, Rgb color) {
