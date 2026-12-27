@@ -156,8 +156,8 @@ void sceneSwitcher(const std::string& str) {
         changeScene([]() -> Scene* { return pspSkinScreen(); }, Transitions::FADE);
     } else if (str == "Color Editor") {
         changeScene([]() { return pspColourScreen(); }, Transitions::FADE);
-    } else if (str == "Links") {
-        changeScene([]() { return pspLinksScreen(); }, Transitions::FADE);
+    } else if (str == "Credits") {
+        changeScene([]() { return pspCreditsScreen(); }, Transitions::FADE);
 #endif
     } else if (str == "Settings") {
         if (previousSettings == nullptr)

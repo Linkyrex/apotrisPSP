@@ -2,6 +2,7 @@
 // Menus, pause and results drawn at 480x272 with a real font: the game still
 // runs its own menu logic, and this redraws what it writes.
 
+#include "version.h"
 #include <SDL2/SDL.h>
 #include <cstring>
 #include <map>
@@ -219,27 +220,38 @@ bool covers() {
 
 } // namespace
 
+// The start screen, all our own: nothing of the original one is mirrored.
+void titleScreen() {
+    static int frame = 0;
+    frame++;
+    const Theme& look = theme();
+    backdrop();
+    logo(52);
+    const std::string edition = "P S P   E D I T I O N";
+    const int width = textWidth(kValue_, edition);
+    centredText(kValue_, edition, 240, 130, look.value);
+    fill(240 - width / 2 - 62, 140, 48, 2, look.accent);
+    fill(240 + width / 2 + 14, 140, 48, 2, look.accent);
+    if (frame % 60 < 42) {
+        fill(170, 184, 140, 28, look.highlight);
+        fill(170, 210, 140, 2, look.accent);
+        centredText(kValue_, "PRESS START", 240, 186, look.value);
+    }
+    drawText(kCaption, "v" APOTRIS_VERSION, 8, 254, look.label);
+    const std::string by = "original game by akouzoukos";
+    drawText(kCaption, by, 472 - textWidth(kCaption, by), 254, look.label);
+}
+
 bool renderMenu() {
     if (!covers()) return false;
+    if (dynamic_cast<TitleScene*>(scene)) {
+        titleScreen();
+        return true;
+    }
     backdrop();
-    const bool title = dynamic_cast<TitleScene*>(scene);
-    if (title) logo(50);
     cursor();
 
     std::vector<Word> shown = visibleWords();
-    if (title) {
-        // "Press Any" and "Button" are two sprites in one line.
-        std::string prompt;
-        for (auto w = shown.begin(); w != shown.end();) {
-            if (w->y == 14 * 8) {
-                prompt = w->x < 100 ? w->text + " " + prompt : prompt + w->text;
-                w = shown.erase(w);
-            } else {
-                ++w;
-            }
-        }
-        drawText(kValue_, prompt, 240 - textWidth(kValue_, prompt) / 2, 180, theme().value);
-    }
 
     for (const Word& w : shown) {
         if (w.slow) {

@@ -71,8 +71,13 @@ std::unique_ptr<Settings> previousSettings = nullptr;
 bool bigMode = false;
 
 const std::list<std::string> menuOptions = {
+#ifdef PSP
+    "Play",        "Settings",     "Stats",  "Skin Editor",
+    "Color Editor", "Credits"};
+#else
     "Play",        "Settings",     "Stats",  "Links",
     "Skin Editor", "Color Editor", "Credits"};
+#endif
 const std::list<std::string> gameOptions = {
     "Marathon",     "Sprint",  "Dig",    "Ultra", "Blitz", "Combo",
     "Survival",     "Classic", "Master", "Death", "Zen",

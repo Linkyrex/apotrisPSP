@@ -55,7 +55,7 @@ LIBS = -lSDL2main -lSDL2 -lxmp-lite -lm -lstdc++ \
 LDFLAGS =
 
 EXTRA_TARGETS = EBOOT.PBP
-PSP_EBOOT_TITLE = Apotris PSP 4.2.0
+PSP_EBOOT_TITLE = Apotris PSP Edition
 
 # XMB art, exported from the "apotris" page of the Art 4 Ports Figma file.
 # ICON0 is the 144x80 game-list thumbnail, PIC1 the 480x272 full-screen

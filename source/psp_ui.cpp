@@ -605,23 +605,34 @@ private:
     }
 };
 
-class LinksScreen : public PspScreen {
+class CreditsScreen : public PspScreen {
 public:
+    std::function<Scene*()> previousScene() override {
+        previousElement = "Credits";
+        return [] { return new MainMenuScene(); };
+    }
+
     void render() override {
         const psp::Theme& t = theme();
-        header("Links");
-        const std::pair<const char*, const char*> kLinks[] = {
-            {"Apotris, the original game", "apotris.com"},
-            {"Support its author, akouzoukos", "apotris.com/donate"},
-            {"How to play and all modes", "apotris.com/wiki"},
-            {"Community", "apotris.com/discord"},
-            {"This PSP version", "github.com/Linkyrex/apotrisPSP"}};
-        int y = 42;
-        for (const auto& [what, where] : kLinks) {
-            psp::drawText(kCaption, what, 32, y, t.label);
-            psp::drawText(psp::kValue_, where, 32, y + 12, t.value);
-            y += 40;
-        }
+        header("Apotris PSP Edition");
+        const auto block = [&t](int y, const char* title, std::initializer_list<const char*> lines) {
+            psp::fill(16, y + 2, 3, 13 + 14 * (int)lines.size(), t.accent);
+            psp::drawText(kCaption, title, 26, y, t.label);
+            for (const char* line : lines) {
+                y += 14;
+                psp::drawText(kCaption, line, 26, y, t.value);
+            }
+        };
+        block(36, "THE GAME", {"Apotris by akouzoukos and contributors. Its game logic is unchanged."});
+        psp::drawText(psp::kValue_, "apotris.com", 26, 64, t.accent);
+        block(94, "PSP EDITION",
+              {"New PSP visuals, menus, themes and editors, PSP controls, update to 4.2.0.",
+               "Built on the PSP port by dadcapgamer."});
+        psp::drawText(psp::kValue_, "github.com/Linkyrex/apotrisPSP", 26, 136, t.accent);
+        block(168, "MUSIC",
+              {"supernao, substance, schmid, Nikku4211, kb-zip, curt cool,",
+               "Basq, xtd, panther, karl"});
+        psp::drawText(kCaption, "Font Nunito (SIL OFL). Free software under AGPL-3.0.", 26, 224, t.label);
         footer("Circle: back");
     }
 
@@ -639,7 +650,7 @@ protected:
 Scene* pspSettingsScreen(int tab) { return new SettingsScreen(tab); }
 Scene* pspColourScreen(bool fromSettings) { return new ColourScreen(fromSettings); }
 Scene* pspSkinScreen(bool fromSettings) { return new SkinScreen(fromSettings); }
-Scene* pspLinksScreen() { return new LinksScreen(); }
+Scene* pspCreditsScreen() { return new CreditsScreen(); }
 
 namespace psp {
 

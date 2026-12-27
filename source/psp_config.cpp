@@ -45,6 +45,7 @@ const Theme kPresets[] = {
      {{50, 200, 255}, {50, 70, 237}, {249, 146, 2}, {249, 221, 2},
       {70, 216, 2}, {170, 50, 250}, {211, 0, 0}}, {130, 130, 130}},
 };
+constexpr int kNeon = 2; // the default
 constexpr int kPresetCount = sizeof(kPresets) / sizeof(kPresets[0]);
 
 Config current;
@@ -53,7 +54,8 @@ Theme custom;
 
 void defaults() {
     std::memset(&current, 0, sizeof(current));
-    std::memcpy(current.magic, "APS1", 4);
+    std::memcpy(current.magic, "APS2", 4);
+    current.theme = kNeon;
     current.grid = 1;
     const Theme& base = kPresets[0];
     Rgb slots[kColourSlots];
@@ -132,9 +134,13 @@ Config& config() {
     if (std::FILE* f = std::fopen(kPath, "rb")) {
         Config read;
         if (std::fread(&read, sizeof(read), 1, f) == 1 &&
-            !std::memcmp(read.magic, "APS1", 4) && read.theme < themeCount() &&
-            read.style < kStyleCount && read.ghost < kGhostCount)
+            (!std::memcmp(read.magic, "APS1", 4) || !std::memcmp(read.magic, "APS2", 4)) &&
+            read.theme < themeCount() && read.style < kStyleCount && read.ghost < kGhostCount) {
+            // APS1 files were written when Metris was the default.
+            if (read.magic[3] == '1' && read.theme == 0) read.theme = kNeon;
+            read.magic[3] = '2';
             current = read;
+        }
         std::fclose(f);
     }
     return current;

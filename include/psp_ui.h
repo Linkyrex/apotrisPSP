@@ -1,5 +1,5 @@
 #pragma once
-// The PSP's own screens: settings, colour editor, block editor and links.
+// The PSP's own screens: settings, colour editor, block editor and credits.
 #include "scene.hpp"
 
 class PspScreen : public Scene {
@@ -25,4 +25,4 @@ private:
 Scene* pspSettingsScreen(int tab = 0);
 Scene* pspColourScreen(bool fromSettings = false);
 Scene* pspSkinScreen(bool fromSettings = false);
-Scene* pspLinksScreen();
+Scene* pspCreditsScreen();

@@ -1,89 +1,86 @@
-# Apotris PSP
+# Apotris PSP Edition: a block-stacking puzzle game for the Sony PSP
 
-Native PSP port of [Apotris](https://apotris.com) 4.2.0 by Akouzoukos and
-contributors, the block-stacking game originally made for the Game Boy Advance.
+A free PSP homebrew version of [Apotris](https://apotris.com) 4.2.0, the
+falling-block puzzle game by akouzoukos and contributors, originally made for
+the Game Boy Advance. Runs natively on a PSP with custom firmware: no emulator,
+no ROM.
 
-This is a fork of [dadcapgamer/apotrisPSP](https://github.com/dadcapgamer/apotrisPSP),
-the native PSP port of Apotris 4.1.0. All of the PSP port is their work; this
-fork merges upstream [Apotris v4.2.0](https://gitea.com/akouzoukos/apotris) into it.
+**[Download the latest release](https://github.com/Linkyrex/apotrisPSP/releases/latest)**
 
-The new online multiplayer of 4.2.0 is not available on PSP ("Multi Battle" is
-hidden). The 4.2.0 build has so far only been tested in the PPSSPP emulator.
+| | |
+|---|---|
+| ![Apotris PSP Edition start screen](docs/title.png) | ![Gameplay on PSP with hold, ghost piece and next queue](docs/game.png) |
+| ![PSP settings screen with themes](docs/look.png) | ![Color editor](docs/editor.png) |
 
-## PSP view
+## What is new in the PSP Edition
 
-The game logic is Apotris's; what you see is drawn for the PSP's 480x272
-screen, in the style of Metris: pixel-exact block textures and a real font
-([Nunito](https://github.com/googlefonts/nunito), SIL OFL, `psp-font/OFL.txt`)
-for every mode (including Big Mode, Zone and CPU Battle), the menus, pause and
-results.
+The game itself is Apotris and its logic is unchanged. This edition is about how
+it looks and handles on a PSP:
 
-**Settings** is one screen with five pages (L / R): Game, Handling, Look, Sound
-and Controls. Every row has a one-line explanation; START on the Handling page
-lets you try it.
+- Everything on screen is drawn for the PSP's 480x272 display: sharp block
+  textures and a real font, in every mode, in menus, pause and results
+- New start screen and XMB art
+- Themes: **Neon** (default), Metris, Midnight, Paper, Sunset, Mono, Apotris
+  (the original piece colors) and your own
+- Five block styles, plus a block editor to paint your own
+- A color editor for pieces, background and playfield
+- One clear settings screen (Game, Handling, Look, Sound, Controls) with a line
+  of help for every setting
+- PSP controls: hold on L or R, rotate on Circle or Square, analog stick
+- Updated from 4.1.0 to Apotris 4.2.0
 
-**Look** has the themes Metris, Midnight, Neon, Paper, Sunset, Mono, Apotris
-(the original piece colors) and your own, five block styles plus your own,
-ghost and grid options.
+The PSP port this builds on is the work of dadcapgamer. The new online
+multiplayer of 4.2.0 is not available on PSP.
 
-- **Color Editor**: red, green and blue for each piece, the background and the
-  playfield; can start from any theme.
-- **Block Editor** (Skin Editor): paint a 12x12 block in shades of the piece
-  color.
+## Game modes
 
-The look is stored in `ms0:/PSP/SAVEDATA/APOTRIS/psp.cfg`; the Apotris save is
-unchanged. The original background, skin and palette settings are replaced by
-these.
+Marathon, Sprint, Dig, Ultra, Blitz, Combo, Survival, Classic, Master, Death,
+Zen, CPU Battle and Training, with Zone and Big Mode.
 
-## Install
+## Install on a PSP
 
-Download the zip from [Releases](../../releases) and copy the `APOTRIS` folder
-into `PSP/GAME/` on the Memory Stick. Everything is linked into the
-`EBOOT.PBP`; there are no other files to copy.
+You need a PSP with custom firmware.
 
-Save data is written to `PSP/SAVEDATA/APOTRIS/`.
+1. Download the zip from
+   [Releases](https://github.com/Linkyrex/apotrisPSP/releases/latest).
+2. Copy the `APOTRIS` folder into `PSP/GAME/` on the Memory Stick.
+3. Start it from *Game → Memory Stick*.
+
+Saves are written to `PSP/SAVEDATA/APOTRIS/`.
 
 ## Controls
 
-- D-pad or analog stick: move / menu navigation
-- Cross: confirm / rotate right
-- Circle: back / rotate left (Square also rotates left)
-- L or R: hold (all controls are rebindable in-game)
-- Start: pause
-- Select: secondary menu action
+| PSP | Action |
+|---|---|
+| D-pad, analog stick | move |
+| Cross | confirm, rotate right |
+| Circle | back, rotate left (Square too) |
+| L or R | hold |
+| Start | pause |
+
+All game controls can be changed in Settings.
 
 ## Build
 
-Requires the [PSPDEV](https://pspdev.github.io/) toolchain (with SDL2 and
-libxmp-lite) and Python 3.
+Needs the PSPDEV toolchain (with SDL2 and libxmp-lite) and Python 3.
 
 ```sh
 git clone https://github.com/Linkyrex/apotrisPSP.git
 cd apotrisPSP
 git submodule update --init
-export PSPDEV=~/pspdev
-export PATH="$PSPDEV/bin:$PATH"
 make -j4
 make package
 ```
 
-`make package` writes `psp-package/APOTRIS/`, ready to copy to the PSP.
+## More PSP ports
 
-## Port notes
+- [The Minish Cap for PSP](https://github.com/Linkyrex/minish-cap-psp)
+- [Pokémon Mystery Dungeon: Red Rescue Team for PSP](https://github.com/Linkyrex/pmd-red-psp)
+- [Extras for the Pokémon FireRed PSP port](https://github.com/Linkyrex/firered-psp-extras)
 
-- The game renders its 240x160 playfield in software and presents it at
-  408x272 with pillarboxing.
-- Sound effects are mixed into `sceAudio` by `source/psp_audio.cpp`; music is
-  played by libxmp-lite. Both are packed into the EBOOT at build time by the
-  scripts in `tools/`.
-- Tilengine is an unmodified upstream submodule. The PSP changes to it live in
-  `patches/tilengine-psp.patch`, which the Makefile applies automatically.
-- Do not add `--gc-sections` to `LDFLAGS`: it strips the PSP import stubs and
-  the game crashes before `main`.
+## Credits and license
 
-This repository contains only what the PSP build needs. For the full game and
-its other platforms, see the [upstream project](https://gitea.com/akouzoukos/apotris).
-
-## License
-
-AGPL-3.0, the same as upstream Apotris. See `LICENSE`.
+Apotris by akouzoukos and contributors. PSP port by dadcapgamer; PSP Edition by
+Linkyrex. Music by supernao, substance, schmid, Nikku4211, kb-zip, curt cool,
+Basq, xtd, panther and karl. Font: Nunito (SIL OFL, `psp-font/OFL.txt`).
+AGPL-3.0, the same as Apotris: see `LICENSE`.
