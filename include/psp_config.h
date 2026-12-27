@@ -18,6 +18,7 @@ struct Theme {
 constexpr int kSkinSize = 12;
 enum { kBackgroundStars, kBackgroundBokeh, kBackgroundWaves, kBackgroundHorizon,
        kBackgroundBlocks, kBackgroundPlain, kBackgroundCount };
+enum { kFieldSolid, kFieldGlass, kField3D, kFieldNeon, kFieldOpen, kFieldCount };
 enum { kColourSlots = 9 };      // seven pieces, background, playfield
 enum { kMenuSlots = 4 };        // menu background, bar, accent, text
 enum { kStyleGloss, kStyleFlat, kStyleBevel, kStyleOutline, kStyleDot,
@@ -40,6 +41,7 @@ struct Config {
     uint8_t background;  // what moves behind the game and the menus
     uint8_t stickOff;    // the analog stick is ignored
     uint8_t dropPulse;   // the background also answers to hard drops
+    uint8_t field;       // how the playfield is drawn
 };
 
 Config& config();

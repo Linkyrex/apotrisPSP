@@ -42,16 +42,27 @@ using psp::theme;
 namespace {
 
 constexpr int kRows = 20;
-constexpr int kWellWidth = 10 * kCell;
+// The field fills the screen from top to bottom: 20 rows of 13.6 pixels.
+constexpr int kWide = 14;
+constexpr int kWellWidth = 10 * kWide;
+constexpr int kWellHeight = 272;
 constexpr int kWellX = (480 - kWellWidth) / 2;
-constexpr int kWellY = (272 - kRows * kCell) / 2;
-constexpr int kLeftX = 70, kRightX = 320;
+constexpr int kLeftX = 66, kRightX = 336;
+
+// Top of a visible row; rows are 13 or 14 pixels, big mode's 27 or 28.
+int rowY(int row, int rows) {
+    const int y = row * kWellHeight;
+    return y >= 0 ? y / rows : -((-y + rows - 1) / rows);
+}
 
 SDL_Renderer* out = nullptr;
-constexpr int kBlockSizes[] = {kCell, 10, 8, 2 * kCell};
-constexpr int kSizes = 4;
+// Every shape a block is drawn at, so none is ever scaled.
+struct Shape { int w, h; };
+constexpr Shape kShapes[] = {{kCell, kCell}, {10, 10}, {8, 8}, {14, 14},
+                             {14, 13}, {28, 28}, {28, 27}};
+constexpr int kSizes = sizeof(kShapes) / sizeof(kShapes[0]);
 SDL_Texture* blocks[kSizes][8];
-SDL_Texture* ghosts[2][8]; // playfield and big mode
+SDL_Texture* ghosts[kSizes][8];
 int textureVersion = 0;
 SDL_Texture* fonts[psp::kFontCount];
 SDL_Texture* light = nullptr; // soft disc for glows
@@ -73,34 +84,34 @@ Uint32 abgr(int r, int g, int b, int a) {
 
 // A 12x12 skin painted in one colour, stretched to the block size without any
 // smoothing. The last row and column of a block are the gap.
-SDL_Texture* makeBlock(int size, Rgb c, const uint8_t skin[psp::kSkinSize][psp::kSkinSize],
+SDL_Texture* makeBlock(Shape size, Rgb c, const uint8_t skin[psp::kSkinSize][psp::kSkinSize],
                        bool gap) {
-    std::vector<Uint32> px(size * size, 0);
-    const int body = size - gap;
-    for (int y = 0; y < body; y++) {
-        for (int x = 0; x < body; x++) {
-            const int v = skin[y * psp::kSkinSize / body][x * psp::kSkinSize / body];
+    std::vector<Uint32> px(size.w * size.h, 0);
+    const int w = size.w - gap, h = size.h - gap;
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+            const int v = skin[y * psp::kSkinSize / h][x * psp::kSkinSize / w];
             if (!v) continue;
             const Rgb p = psp::skinColour(c, v);
-            px[y * size + x] = abgr(p.r, p.g, p.b, 255);
+            px[y * size.w + x] = abgr(p.r, p.g, p.b, 255);
         }
     }
-    return makeTexture(size, size, px);
+    return makeTexture(size.w, size.h, px);
 }
 
-SDL_Texture* makeGhost(int size, Rgb c, bool shade) {
-    std::vector<Uint32> px(size * size, 0);
-    const int body = size - 1;
-    for (int y = 0; y < body; y++) {
-        for (int x = 0; x < body; x++) {
-            const bool edge = !x || !y || x == body - 1 || y == body - 1;
-            const bool corner = (!x || x == body - 1) && (!y || y == body - 1);
+SDL_Texture* makeGhost(Shape size, Rgb c, bool shade) {
+    std::vector<Uint32> px(size.w * size.h, 0);
+    const int w = size.w - 1, h = size.h - 1;
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+            const bool edge = !x || !y || x == w - 1 || y == h - 1;
+            const bool corner = (!x || x == w - 1) && (!y || y == h - 1);
             if (corner) continue;
             const int alpha = shade ? (edge ? 110 : 70) : (edge ? 180 : 0);
-            px[y * size + x] = abgr(c.r, c.g, c.b, alpha);
+            px[y * size.w + x] = abgr(c.r, c.g, c.b, alpha);
         }
     }
-    return makeTexture(size, size, px);
+    return makeTexture(size.w, size.h, px);
 }
 
 void createTextures() {
@@ -112,14 +123,12 @@ void createTextures() {
         psp::skinFromStyle(skin, config.style);
     for (int i = 0; i < 8; i++) {
         const Rgb c = i < 7 ? theme().piece[i] : theme().garbage;
-        for (int s = 0; s < kSizes; s++) {
-            if (blocks[s][i]) SDL_DestroyTexture(blocks[s][i]);
-            blocks[s][i] = makeBlock(kBlockSizes[s], c, skin, config.style != psp::kStyleFull &&
-                                            !(config.style == psp::kStyleCustom && config.fullSkin));
-        }
-        for (int big = 0; big < 2; big++) {
-            if (ghosts[big][i]) SDL_DestroyTexture(ghosts[big][i]);
-            ghosts[big][i] = makeGhost(kCell * (big + 1), c, config.ghost == psp::kGhostShade);
+        for (int k = 0; k < kSizes; k++) {
+            if (blocks[k][i]) SDL_DestroyTexture(blocks[k][i]);
+            blocks[k][i] = makeBlock(kShapes[k], c, skin, config.style != psp::kStyleFull &&
+                                     !(config.style == psp::kStyleCustom && config.fullSkin));
+            if (ghosts[k][i]) SDL_DestroyTexture(ghosts[k][i]);
+            ghosts[k][i] = makeGhost(kShapes[k], c, config.ghost == psp::kGhostShade);
         }
     }
     textureVersion = psp::lookVersion;
@@ -149,15 +158,15 @@ void prepare(SDL_Renderer* renderer) {
     if (textureVersion != psp::lookVersion) createTextures();
 }
 
-void stamp(SDL_Texture* t, int x, int y, int size, int alpha = 255) {
+void stamp(SDL_Texture* t, int x, int y, int w, int h, int alpha = 255) {
     SDL_SetTextureAlphaMod(t, alpha);
-    const SDL_Rect to{x, y, size, size};
+    const SDL_Rect to{x, y, w, h};
     SDL_RenderCopy(out, t, nullptr, &to);
 }
 
-int sizeIndex(int size) {
-    for (int s = 0; s < kSizes; s++)
-        if (kBlockSizes[s] == size) return s;
+int shapeIndex(int w, int h) {
+    for (int k = 0; k < kSizes; k++)
+        if (kShapes[k].w == w && kShapes[k].h == h) return k;
     return 0;
 }
 
@@ -211,17 +220,19 @@ Stats stats() {
 void drawWell() {
     const psp::Theme& look = theme();
     const bool big = game->pawn.big;
-    const int cell = big ? 2 * kCell : kCell;
+    const int cell = big ? 2 * kWide : kWide;
     const int columns = game->lengthX;
     const int first = game->boardOffset;
     const int rows = game->lengthY - first;
     const int wx = kWellX + push * savefile->settings.shake;
-    const int wy = kWellY + shake * savefile->settings.shake / 2;
+    const int wy = shake * savefile->settings.shake / 2;
 
-    fill(wx - 3, wy - 3, kWellWidth + 6, kRows * kCell + 6, look.well);
+    psp::field(wx, wy, kWellWidth, kWellHeight, look);
+    const auto top = [&](int row) { return wy + rowY(row, rows); };
+    const auto tall = [&](int row) { return rowY(row + 1, rows) - rowY(row, rows); };
     if (psp::config().grid) {
-        for (int x = 1; x < columns; x++) fill(wx + x * cell, wy, 1, rows * cell, look.line);
-        for (int y = 1; y < rows; y++) fill(wx, wy + y * cell, kWellWidth, 1, look.line);
+        for (int x = 1; x < columns; x++) fill(wx + x * cell, wy, 1, kWellHeight, look.line);
+        for (int y = 1; y < rows; y++) fill(wx, top(y), kWellWidth, 1, look.line);
     }
 
     // Rows above the well peek in from the top edge of the screen.
@@ -232,15 +243,15 @@ void drawWell() {
             if (!b || game->disappearTimers[i][j] == 1) continue;
             const int color = (b - 1) & 0xf;
             const int alpha = clearing ? max(0, 255 - 255 * clearTimer / max(maxClearTimer, 1)) : 255;
-            block(color > 6 ? 7 : color, wx + j * cell, wy + (i - first) * cell, alpha, cell);
+            block(color > 6 ? 7 : color, wx + j * cell, top(i - first), alpha, cell, tall(i - first));
         }
         if (clearing)
-            fill(wx, wy + (i - first) * cell, kWellWidth, cell, look.value,
+            fill(wx, top(i - first), kWellWidth, tall(i - first), look.value,
                  max(0, 150 - 150 * clearTimer / max(maxClearTimer, 1)));
     }
 
     if (savefile->settings.goalLine && goalLineHeight > 0 && goalLineHeight < kRows)
-        fill(wx, wy + goalLineHeight * kCell, kWellWidth, 1, look.value, 110);
+        fill(wx, wy + rowY(goalLineHeight, kRows), kWellWidth, 1, look.value, 110);
 
     // Where the next piece will appear, once the stack gets close.
     if (savefile->settings.showSpawn && game->lengthY - game->stackHeight >= 17 / (1 + big)) {
@@ -249,7 +260,7 @@ void drawWell() {
         for (int i = 0; i < 16; i++) {
             const int row = sy + i / 4 - first;
             if (next[i] && row >= 0)
-                fill(wx + (sx + i % 4) * cell + 4, wy + row * cell + 4, cell - 9, cell - 9,
+                fill(wx + (sx + i % 4) * cell + 4, top(row) + 4, cell - 9, tall(row) - 9,
                      look.value, 90);
         }
         delete[] next;
@@ -265,7 +276,7 @@ void drawWell() {
     int slide = 0;
     if (savefile->settings.smoothGravity && game->lockTimer == game->maxLockTimer &&
         game->speed > 0)
-        slide = (int)((game->speedCounter - (int)game->speedCounter) * cell);
+        slide = (int)((game->speedCounter - (int)game->speedCounter) * cell * 68 / 70);
     uint16_t* shape = BlockEngine::getShape(piece, game->pawn.rotation, game->rotationSystem);
     const int ghostY = game->lowest();
     for (int pass = showGhost ? 0 : 1; pass < 2; pass++) {
@@ -274,11 +285,11 @@ void drawWell() {
             const int column = game->pawn.x + i % 4;
             const int row = (pass ? game->pawn.y : ghostY) + i / 4 - first;
             if (row < -1) continue;
-            const int x = wx + column * cell, y = wy + row * cell;
+            const int x = wx + column * cell, y = top(row);
             if (pass)
-                block(piece, x, y + slide, 255, cell);
+                block(piece, x, y + slide, 255, cell, tall(row));
             else
-                psp::ghostBlock(piece, x, y, cell);
+                psp::ghostBlock(piece, x, y, cell, tall(row));
         }
     }
     delete[] shape;
@@ -289,13 +300,13 @@ void react() {
     static bool wasClearing = false;
     const bool clearing = game->clearLock;
     if (clearing && !wasClearing) {
-        const int cell = game->pawn.big ? 2 * kCell : kCell;
+        const int rows = game->lengthY - game->boardOffset;
         int lines = 0;
         for (int i = game->boardOffset; i < game->lengthY; i++) {
             if (!game->lineClearArray[i]) continue;
             lines++;
             const int b = game->board[i][0];
-            psp::backgroundBurst(kWellX, kWellY + (i - game->boardOffset) * cell + cell / 2,
+            psp::backgroundBurst(kWellX, rowY(i - game->boardOffset, rows) + 7,
                                  kWellWidth, b ? (b - 1) & 0xf : -1);
         }
         if (lines) psp::backgroundPulse(0.4f + lines * 0.2f);
@@ -306,10 +317,10 @@ void react() {
 }
 
 void meter(int x, int value, int full, Rgb color) {
-    const int height = kRows * kCell;
+    const int height = kWellHeight - 8;
     const int filled = max(0, min(value, full)) * height / max(full, 1);
-    fill(x, kWellY, 6, height, theme().well);
-    fill(x, kWellY + height - filled, 6, filled, color);
+    fill(x, 4, 6, height, theme().well);
+    fill(x, 4 + height - filled, 6, filled, color);
 }
 
 // The opponent in CPU Battle, small, beside the queue.
@@ -374,7 +385,7 @@ void drawSides() {
     }
 
     if (zoneMode) {
-        meter(kWellX - 14, game->zoneTimer ? game->zoneTimer : game->zoneCharge,
+        meter(kWellX - 24, game->zoneTimer ? game->zoneTimer : game->zoneCharge,
               game->zoneTimer ? 1200 : 32, look.accent);
         if (game->zoneTimer) {
             centredText(psp::kValue_, "ZONE", kLeftX + 26, 30, look.accent);
@@ -383,7 +394,7 @@ void drawSides() {
         }
     }
     if (gm == BlockEngine::BATTLE) {
-        meter(kWellX - 14, game->getIncomingGarbage(), kRows, look.piece[6]);
+        meter(kWellX - 24, game->getIncomingGarbage(), kRows, look.piece[6]);
         drawOpponent();
     }
 }
@@ -421,12 +432,51 @@ void glow(int cx, int cy, int size, Rgb c, int alpha) {
     SDL_RenderCopy(out, light, nullptr, &to);
 }
 
-void block(int piece, int x, int y, int alpha, int size) {
-    stamp(blocks[sizeIndex(size)][piece], x, y, size, alpha);
+void block(int piece, int x, int y, int alpha, int size, int tall) {
+    const int h = tall ? tall : size;
+    stamp(blocks[shapeIndex(size, h)][piece], x, y, size, h, alpha);
 }
 
-void ghostBlock(int piece, int x, int y, int size) {
-    stamp(ghosts[size > kCell][piece], x, y, size);
+void ghostBlock(int piece, int x, int y, int size, int tall) {
+    const int h = tall ? tall : size;
+    stamp(ghosts[shapeIndex(size, h)][piece], x, y, size, h);
+}
+
+void field(int x, int y, int w, int h, const Theme& look) {
+    const int style = config().field;
+    if (style == kFieldSolid) {
+        fill(x - 3, y - 3, w + 6, h + 6, look.well);
+        return;
+    }
+    if (style != kFieldOpen) fill(x, y, w, h, look.well, style == kFieldGlass ? 165 : 150);
+    if (style == kFieldGlass) { // a sheet of glass: thin bright rim, lit on top
+        fill(x - 1, y, 1, h, look.value, 70);
+        fill(x + w, y, 1, h, look.value, 70);
+        for (int i = 0; i < 24; i++) fill(x, y + i, w, 1, look.value, 24 - i);
+    } else if (style == kField3D) { // side walls running back towards the player
+        constexpr int kDepth = 14;
+        for (int d = 0; d < kDepth; d++) {
+            const int alpha = 130 - d * 8;
+            fill(x - 1 - d, y + d, 1, h - 2 * d, look.accent, alpha);
+            fill(x + w + d, y + d, 1, h - 2 * d, look.accent, alpha);
+        }
+        for (const int side : {x - 1, x + w}) {
+            const int dir = side < x ? -1 : 1;
+            line(side, y, side + dir * (kDepth - 1), y + kDepth - 1, look.value, 110);
+            line(side, y + h - 1, side + dir * (kDepth - 1), y + h - kDepth, look.value, 110);
+            fill(side, y, 1, h, look.value, 110);
+        }
+    } else if (style == kFieldNeon) { // a glowing tube round the field
+        static const int kGlow[] = {255, 150, 90, 55, 32, 18, 9};
+        for (int d = 0; d < 7; d++) {
+            fill(x - 1 - d, y, 1, h, look.accent, kGlow[d]);
+            fill(x + w + d, y, 1, h, look.accent, kGlow[d]);
+        }
+        fill(x, y + h - 1, w, 1, look.accent, 200);
+    } else { // open: only the two edges
+        fill(x - 1, y, 1, h, look.label, 120);
+        fill(x + w, y, 1, h, look.label, 120);
+    }
 }
 
 int textWidth(int f, const std::string& s) {

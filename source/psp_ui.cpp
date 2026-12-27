@@ -72,7 +72,7 @@ void preview(int x, int y) {
     static const char* const kRows[] = {"........", "........", "...5....", "..555...",
                                         "........", "........", "...g....", "..ggg...",
                                         "66...3..", "066..333", "04400011", "44220001"};
-    psp::fill(x - 3, y - 3, 8 * 13 + 6, 12 * 13 + 6, theme().well);
+    psp::field(x, y, 8 * 13, 12 * 13, theme());
     if (psp::config().grid) {
         for (int i = 1; i < 8; i++) psp::fill(x + i * 13, y, 1, 12 * 13, theme().line);
         for (int i = 1; i < 12; i++) psp::fill(x, y + i * 13, 8 * 13, 1, theme().line);
@@ -246,6 +246,12 @@ void SettingsScreen::build() {
                  [](int i) { return std::string(psp::backgroundName(i)); }),
             look("React to drops", "The background also jumps on a hard drop. Line clears always do.",
                  c.dropPulse, 2, [](int i) { return std::string(i ? "On" : "Off"); }),
+            look("Playfield", "Solid, or see-through styles that let the background show.",
+                 c.field, psp::kFieldCount,
+                 [](int i) {
+                     static const char* const n[] = {"Solid", "Glass", "3D", "Neon", "Open"};
+                     return std::string(n[i]);
+                 }),
             look("Skin", "Shape of the blocks. Custom is your own, made in the skin editor.", c.style, psp::kStyleCount,
                  [](int i) { return std::string(psp::styleName(i)); }),
             look("Ghost piece", "The shadow that shows where the piece will land.", c.ghost, psp::kGhostCount,
