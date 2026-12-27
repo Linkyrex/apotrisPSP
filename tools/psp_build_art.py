@@ -54,7 +54,7 @@ def icon():
     image = Image.new("RGB", (144, 80), (0, 0, 0))
     logo(image, 72, 14, 4)
     words(image, "PSP EDITION", 72, 44, 14)
-    ImageDraw.Draw(image).rectangle([40, 68, 104, 69], fill=(255, 40, 200))
+    ImageDraw.Draw(image).rectangle([40, 68, 104, 69], fill=(200, 40, 255))
     return image
 
 
@@ -70,7 +70,7 @@ def background():
     # The XMB puts its own icons top left, so the name sits lower right.
     logo(image, 330, 150, 8)
     width = words(image, "P S P   E D I T I O N", 330, 198, 17)
-    draw.rectangle([330 - width // 2, 226, 330 + width // 2, 227], fill=(255, 40, 200))
+    draw.rectangle([330 - width // 2, 226, 330 + width // 2, 227], fill=(200, 40, 255))
     return image
 
 
