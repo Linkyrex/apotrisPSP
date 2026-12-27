@@ -244,6 +244,8 @@ void SettingsScreen::build() {
             look("Background", "What moves behind the game and menus. Plain is still.",
                  c.background, psp::kBackgroundCount,
                  [](int i) { return std::string(psp::backgroundName(i)); }),
+            look("React to drops", "The background also jumps on a hard drop. Line clears always do.",
+                 c.dropPulse, 2, [](int i) { return std::string(i ? "On" : "Off"); }),
             look("Skin", "Shape of the blocks. Custom is your own, made in the skin editor.", c.style, psp::kStyleCount,
                  [](int i) { return std::string(psp::styleName(i)); }),
             look("Ghost piece", "The shadow that shows where the piece will land.", c.ghost, psp::kGhostCount,

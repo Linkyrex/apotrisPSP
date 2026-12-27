@@ -284,7 +284,7 @@ void drawWell() {
     delete[] shape;
 }
 
-// The background answers to cleared lines only, never to drops.
+// The background answers to cleared lines, and to hard drops only if asked to.
 void react() {
     static bool wasClearing = false;
     const bool clearing = game->clearLock;
@@ -300,6 +300,8 @@ void react() {
         }
         if (lines) psp::backgroundPulse(0.4f + lines * 0.2f);
     }
+    if (psp::config().dropPulse && key_hit(savefile->settings.keys.hardDrop))
+        psp::backgroundPulse(0.6f);
     wasClearing = clearing;
 }
 

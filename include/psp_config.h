@@ -39,6 +39,7 @@ struct Config {
     uint8_t menuColours[kMenuSlots][3];
     uint8_t background;  // what moves behind the game and the menus
     uint8_t stickOff;    // the analog stick is ignored
+    uint8_t dropPulse;   // the background also answers to hard drops
 };
 
 Config& config();
