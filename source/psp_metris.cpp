@@ -353,7 +353,7 @@ void drawSides() {
     }
 }
 
-bool covers() {
+bool inGame() {
     return game && scene && dynamic_cast<GameScene*>(scene);
 }
 
@@ -429,14 +429,17 @@ void drawPiece(int piece, int cx, int cy, int size, int alpha) {
 
 } // namespace psp
 
-bool pspMetrisRender(SDL_Renderer* renderer) {
+void pspMetrisRender(SDL_Renderer* renderer) {
     const bool wanted = pspGameFrame;
     pspGameFrame = false;
     prepare(renderer);
-    if (psp::renderScreen()) return true;
-    if (!wanted || !covers()) return psp::renderMenu();
+    if (psp::renderScreen()) return;
+    // Between states (start, restart, pause, game over) the game stays up, and
+    // with nothing to show the screen is plain: never the GBA picture.
+    if (!(wanted && inGame()) && psp::renderMenu()) return;
 
     psp::clear(theme().background);
+    if (!inGame()) return;
     drawWell();
     drawSides();
 
@@ -450,6 +453,5 @@ bool pspMetrisRender(SDL_Renderer* renderer) {
     if (handlingTest) drawText(kCaption, "START: back", 8, 254, theme().label);
     if (savefile->settings.showFPS)
         drawText(kCaption, "FPS " + std::to_string((int)(fps + 0.5f)), 438, 6, theme().label);
-    return true;
 }
 #endif

@@ -157,30 +157,12 @@ uint32_t keys_raw() {
     return currentKeys ? (KEY_FULL ^ currentKeys) : KEY_FULL - 1;
 }
 
-void updateWindow(uint8_t* framebuffer) {
+void updateWindow(uint8_t*) {
     if (!running || !renderEnabled || !texture || !renderer) return;
 
-    if (pspMetrisRender(renderer)) {
-        SDL_RenderPresent(renderer);
-        return;
-    }
-
-    // Apotris draws its GBA-sized 240x160 playfield in the center of a
-    // 240x180 software surface: skip the 10 rows of padding above it.
-    static uint32_t doubled[320][480];
-    const uint32_t* in = reinterpret_cast<const uint32_t*>(framebuffer) + 10 * 240;
-    for (int y = 0; y < 160; y++, in += 240) {
-        uint32_t* row = doubled[y * 2];
-        for (int x = 0; x < 240; x++) row[x * 2] = row[x * 2 + 1] = in[x];
-        std::memcpy(doubled[y * 2 + 1], row, sizeof(doubled[0]));
-    }
-    SDL_UpdateTexture(texture, nullptr, doubled, sizeof(doubled[0]));
-
-    // Stretched over the whole screen (the picture is 3:2, the PSP 16:9).
-    const SDL_Rect destination{0, 0, 480, 272};
-    SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
-    SDL_RenderClear(renderer);
-    SDL_RenderCopy(renderer, texture, nullptr, &destination);
+    // Everything on screen is drawn for the PSP; Apotris's own GBA-sized
+    // picture (the argument) is never shown.
+    pspMetrisRender(renderer);
     SDL_RenderPresent(renderer);
 }
 

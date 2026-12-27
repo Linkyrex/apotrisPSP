@@ -9,4 +9,4 @@ extern const char* pspCountdown;
 
 // Draws the game and returns true; false leaves the frame to the original
 // renderer (menus, pause, results, and modes this view does not cover).
-bool pspMetrisRender(SDL_Renderer* renderer);
+void pspMetrisRender(SDL_Renderer* renderer);

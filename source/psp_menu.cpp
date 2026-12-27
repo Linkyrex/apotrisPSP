@@ -211,12 +211,10 @@ void logo(int y) {
     }
 }
 
+// Every screen but the game itself, which only counts while a menu is over it.
 bool covers() {
     if (!scene) return false;
-    if (dynamic_cast<GameScene*>(scene)) return pspOverlayMenu > 0;
-    return dynamic_cast<TitleScene*>(scene) || dynamic_cast<SimpleListScene*>(scene) ||
-           dynamic_cast<OptionListScene*>(scene) || dynamic_cast<ConfirmSaveScene*>(scene) ||
-           dynamic_cast<CreditsScene*>(scene);
+    return !dynamic_cast<GameScene*>(scene) || pspOverlayMenu > 0;
 }
 
 } // namespace
