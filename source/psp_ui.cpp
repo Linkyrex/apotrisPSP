@@ -235,10 +235,7 @@ void SettingsScreen::build() {
             look("Theme", "Colors of the whole game. Custom is yours; Apotris has the original colors.", c.theme, psp::themeCount(),
                  [](int i) { return std::string(psp::themeAt(i).name); }),
             look("Block style", "Shape of the blocks. Custom is the one you paint.", c.style, psp::kStyleCount,
-                 [](int i) {
-                     static const char* const n[] = {"Gloss", "Flat", "Bevel", "Outline", "Dot", "Custom"};
-                     return std::string(n[i]);
-                 }),
+                 [](int i) { return std::string(psp::styleName(i)); }),
             look("Ghost piece", "The shadow that shows where the piece will land.", c.ghost, psp::kGhostCount,
                  [](int i) {
                      static const char* const n[] = {"Outline", "Shaded", "Off"};
@@ -542,7 +539,7 @@ public:
         preview(348, 40);
         psp::centredText(kCaption,
                          confirm ? "Press START again to replace your block."
-                                 : "START: begin again from " + std::string(styleName()),
+                                 : "START: begin again from " + std::string(psp::styleName(next)),
                          240, 234, t.value);
         footer("D-pad: move    Cross: paint    Square: erase    Circle: save and back");
     }
@@ -594,10 +591,6 @@ protected:
 private:
     int column = 5, line = 5, shade = 1, next = 0, previous = 0;
     bool fromSettings, changed = false, confirm = false, templated = false;
-    const char* styleName() const {
-        static const char* const n[] = {"Gloss", "Flat", "Bevel", "Outline", "Dot"};
-        return n[next];
-    }
     void use() {
         changed = true;
         psp::config().ownSkin = 1;

@@ -22,7 +22,8 @@ it looks and handles on a PSP:
 - New start screen and XMB art
 - Themes: **Neon** (default), Metris, Midnight, Paper, Sunset, Mono, Apotris
   (the original piece colors) and your own
-- Five block styles, plus a block editor to paint your own
+- Seven block styles (Gloss, Flat, Bevel, Outline, Dot, Round, Full), plus a
+  block editor to paint your own
 - A color editor for pieces, background and playfield
 - One clear settings screen (Game, Handling, Look, Sound, Controls) with a line
   of help for every setting

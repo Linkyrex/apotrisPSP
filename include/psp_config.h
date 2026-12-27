@@ -17,7 +17,8 @@ struct Theme {
 
 constexpr int kSkinSize = 12;
 enum { kColourSlots = 9 };      // seven pieces, background, playfield
-enum { kStyleGloss, kStyleFlat, kStyleBevel, kStyleOutline, kStyleDot, kStyleCustom, kStyleCount };
+enum { kStyleGloss, kStyleFlat, kStyleBevel, kStyleOutline, kStyleDot,
+       kStyleRound, kStyleFull, kStyleCustom, kStyleCount };
 enum { kGhostOutline, kGhostShade, kGhostOff, kGhostCount };
 
 struct Config {
@@ -42,6 +43,7 @@ inline void lookChanged() { lookVersion++; }
 Rgb skinColour(Rgb base, int value);
 
 // Fills a skin with one of the built-in styles, as a starting point.
+const char* styleName(int style);
 void skinFromStyle(uint8_t skin[kSkinSize][kSkinSize], int style);
 
 } // namespace psp

@@ -54,7 +54,7 @@ Theme custom;
 
 void defaults() {
     std::memset(&current, 0, sizeof(current));
-    std::memcpy(current.magic, "APS2", 4);
+    std::memcpy(current.magic, "APS3", 4);
     current.theme = kNeon;
     current.grid = 1;
     const Theme& base = kPresets[0];
@@ -86,6 +86,12 @@ Rgb skinColour(Rgb c, int value) {
     return toward(c, kTo[value], kPercent[value]);
 }
 
+const char* styleName(int style) {
+    static const char* const kNames[] = {"Gloss", "Flat",  "Bevel", "Outline",
+                                         "Dot",   "Round", "Full",  "Custom"};
+    return kNames[style];
+}
+
 void skinFromStyle(uint8_t skin[kSkinSize][kSkinSize], int style) {
     for (int y = 0; y < kSkinSize; y++) {
         for (int x = 0; x < kSkinSize; x++) {
@@ -113,6 +119,20 @@ void skinFromStyle(uint8_t skin[kSkinSize][kSkinSize], int style) {
                 if (v && x >= 3 && x <= 4 && y >= 2 && y <= 3) v = 3;
                 break;
             }
+            case kStyleRound: {
+                // A square with well rounded corners, lit from above.
+                const auto inside = [](int px, int py) {
+                    const int dx = (2 * px - 11 < 0 ? 11 - 2 * px : 2 * px - 11) - 5;
+                    const int dy = (2 * py - 11 < 0 ? 11 - 2 * py : 2 * py - 11) - 5;
+                    const int ox = dx > 0 ? dx : 0, oy = dy > 0 ? dy : 0;
+                    return px >= 0 && py >= 0 && px <= 11 && py <= 11 && ox * ox + oy * oy <= 48;
+                };
+                v = !inside(x, y) ? 0 : !inside(x, y - 1) ? 3 : !inside(x, y + 1) ? 4 : 1;
+                break;
+            }
+            case kStyleFull: // square and edge to edge: no gap between blocks
+                v = top || left ? 2 : bottom || right ? 4 : 1;
+                break;
             default: // gloss
                 if (corner) v = 0;
                 else if (top) v = 3;
@@ -133,13 +153,15 @@ Config& config() {
     defaults();
     if (std::FILE* f = std::fopen(kPath, "rb")) {
         Config read;
-        if (std::fread(&read, sizeof(read), 1, f) == 1 &&
-            (!std::memcmp(read.magic, "APS1", 4) || !std::memcmp(read.magic, "APS2", 4)) &&
-            read.theme < themeCount() && read.style < kStyleCount && read.ghost < kGhostCount) {
-            // APS1 files were written when Metris was the default.
-            if (read.magic[3] == '1' && read.theme == 0) read.theme = kNeon;
-            read.magic[3] = '2';
-            current = read;
+        if (std::fread(&read, sizeof(read), 1, f) == 1 && !std::memcmp(read.magic, "APS", 3)) {
+            const int version = read.magic[3] - '0';
+            // Metris was the default in version 1; Custom was style 5 before 3.
+            if (version == 1 && read.theme == 0) read.theme = kNeon;
+            if (version < 3 && read.style == 5) read.style = kStyleCustom;
+            read.magic[3] = '3';
+            if (version >= 1 && version <= 3 && read.theme < themeCount() &&
+                read.style < kStyleCount && read.ghost < kGhostCount)
+                current = read;
         }
         std::fclose(f);
     }

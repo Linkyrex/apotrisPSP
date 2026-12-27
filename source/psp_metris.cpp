@@ -72,9 +72,10 @@ Uint32 abgr(int r, int g, int b, int a) {
 
 // A 12x12 skin painted in one colour, stretched to the block size without any
 // smoothing. The last row and column of a block are the gap.
-SDL_Texture* makeBlock(int size, Rgb c, const uint8_t skin[psp::kSkinSize][psp::kSkinSize]) {
+SDL_Texture* makeBlock(int size, Rgb c, const uint8_t skin[psp::kSkinSize][psp::kSkinSize],
+                       bool gap) {
     std::vector<Uint32> px(size * size, 0);
-    const int body = size - 1;
+    const int body = size - gap;
     for (int y = 0; y < body; y++) {
         for (int x = 0; x < body; x++) {
             const int v = skin[y * psp::kSkinSize / body][x * psp::kSkinSize / body];
@@ -112,7 +113,7 @@ void createTextures() {
         const Rgb c = i < 7 ? theme().piece[i] : theme().garbage;
         for (int s = 0; s < kSizes; s++) {
             if (blocks[s][i]) SDL_DestroyTexture(blocks[s][i]);
-            blocks[s][i] = makeBlock(kBlockSizes[s], c, skin);
+            blocks[s][i] = makeBlock(kBlockSizes[s], c, skin, config.style != psp::kStyleFull);
         }
         for (int big = 0; big < 2; big++) {
             if (ghosts[big][i]) SDL_DestroyTexture(ghosts[big][i]);
