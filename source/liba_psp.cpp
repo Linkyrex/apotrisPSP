@@ -171,8 +171,8 @@ void updateWindow(uint8_t* framebuffer) {
     }
     SDL_UpdateTexture(texture, nullptr, doubled, sizeof(doubled[0]));
 
-    // Keep the 3:2 aspect.
-    const SDL_Rect destination{36, 0, 408, 272};
+    // Stretched over the whole screen (the picture is 3:2, the PSP 16:9).
+    const SDL_Rect destination{0, 0, 480, 272};
     SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
     SDL_RenderClear(renderer);
     SDL_RenderCopy(renderer, texture, nullptr, &destination);

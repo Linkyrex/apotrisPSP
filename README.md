@@ -15,7 +15,7 @@ hidden). The 4.2.0 build has so far only been tested in the PPSSPP emulator.
 While a game is running it is drawn at the PSP's own 480x272 instead of as a
 scaled GBA picture: rounded blocks, hold and stats on the left, the queue on the
 right, in the style of Metris. Menus, pause and results keep the original pixel
-art (smoothly scaled), as do Big Mode, CPU Battle and Zone. The font is
+art (smoothly stretched to full screen), as do Big Mode, CPU Battle and Zone. The font is
 [Nunito](https://github.com/googlefonts/nunito) (SIL OFL, `psp-font/OFL.txt`).
 
 ## Install
