@@ -238,6 +238,9 @@ void SettingsScreen::build() {
             look("Menu theme", "Colors of menus and settings only. Custom is made in the color editor.",
                  c.menuTheme, psp::menuThemeCount(),
                  [](int i) { return std::string(psp::menuThemeName(i)); }),
+            look("Background", "What moves behind the game and menus. Plain is still.",
+                 c.background, psp::kBackgroundCount,
+                 [](int i) { return std::string(psp::backgroundName(i)); }),
             look("Skin", "Shape of the blocks. Custom is your own, made in the skin editor.", c.style, psp::kStyleCount,
                  [](int i) { return std::string(psp::styleName(i)); }),
             look("Ghost piece", "The shadow that shows where the piece will land.", c.ghost, psp::kGhostCount,
@@ -348,7 +351,7 @@ void SettingsScreen::input() {
 
 void SettingsScreen::render() {
     const psp::Theme& t = menuTheme();
-    psp::clear(t.background);
+    psp::background(t);
     int x = 16;
     for (int i = 0; i < kTabs; i++) {
         const int w = psp::textWidth(psp::kValue_, kTabNames[i]) + 20;

@@ -164,7 +164,7 @@ Config& config() {
             read.magic[3] = '3';
             if (version >= 1 && version <= 3 && read.theme < themeCount() &&
                 read.style < kStyleCount && read.ghost < kGhostCount &&
-                read.menuTheme <= themeCount())
+                read.menuTheme <= themeCount() && read.background < kBackgroundCount)
                 current = read;
         }
         std::fclose(f);

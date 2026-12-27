@@ -54,6 +54,7 @@ SDL_Texture* blocks[kSizes][8];
 SDL_Texture* ghosts[2][8]; // playfield and big mode
 int textureVersion = 0;
 SDL_Texture* fonts[psp::kFontCount];
+SDL_Texture* light = nullptr; // soft disc for glows
 const PspFont* const kFonts[psp::kFontCount] = {&pspCaptionFont, &pspValueFont,
                                                 &pspBigFont, &pspRowFont};
 
@@ -133,6 +134,17 @@ void prepare(SDL_Renderer* renderer) {
             for (size_t i = 0; i < px.size(); i++) px[i] = abgr(255, 255, 255, font.alpha[i]);
             fonts[f] = makeTexture(512, font.atlasHeight, px);
         }
+        std::vector<Uint32> disc(64 * 64);
+        for (int y = 0; y < 64; y++) {
+            for (int x = 0; x < 64; x++) {
+                const float dx = (x - 31.5f) / 32, dy = (y - 31.5f) / 32;
+                const float away = dx * dx + dy * dy;
+                const int a = away >= 1 ? 0 : (int)(255 * (1 - away) * (1 - away));
+                disc[y * 64 + x] = abgr(255, 255, 255, a);
+            }
+        }
+        light = makeTexture(64, 64, disc);
+        SDL_SetTextureScaleMode(light, SDL_ScaleModeLinear);
     }
     if (textureVersion != psp::lookVersion) createTextures();
 }
@@ -272,6 +284,27 @@ void drawWell() {
     delete[] shape;
 }
 
+// Watches the game for the moments the background answers to.
+void react() {
+    static bool wasClearing = false, wasShaking = false;
+    const bool clearing = game->clearLock;
+    if (clearing && !wasClearing) {
+        const int cell = game->pawn.big ? 2 * kCell : kCell;
+        int lines = 0;
+        for (int i = game->boardOffset; i < game->lengthY; i++) {
+            if (!game->lineClearArray[i]) continue;
+            lines++;
+            const int b = game->board[i][0];
+            psp::backgroundBurst(kWellX, kWellY + (i - game->boardOffset) * cell + cell / 2,
+                                 kWellWidth, b ? (b - 1) & 0xf : -1);
+        }
+        if (lines) psp::backgroundPulse(0.4f + lines * 0.2f);
+    }
+    if (shake != 0 && !wasShaking) psp::backgroundPulse(0.3f);
+    wasClearing = clearing;
+    wasShaking = shake != 0;
+}
+
 void meter(int x, int value, int full, Rgb color) {
     const int height = kRows * kCell;
     const int filled = max(0, min(value, full)) * height / max(full, 1);
@@ -375,6 +408,19 @@ void fill(int x, int y, int w, int h, Rgb c, int alpha) {
     SDL_RenderFillRect(out, &rect);
 }
 
+void line(float x1, float y1, float x2, float y2, Rgb c, int alpha) {
+    SDL_SetRenderDrawBlendMode(out, SDL_BLENDMODE_BLEND);
+    SDL_SetRenderDrawColor(out, c.r, c.g, c.b, alpha);
+    SDL_RenderDrawLine(out, (int)x1, (int)y1, (int)x2, (int)y2);
+}
+
+void glow(int cx, int cy, int size, Rgb c, int alpha) {
+    SDL_SetTextureColorMod(light, c.r, c.g, c.b);
+    SDL_SetTextureAlphaMod(light, alpha);
+    const SDL_Rect to{cx - size / 2, cy - size / 2, size, size};
+    SDL_RenderCopy(out, light, nullptr, &to);
+}
+
 void block(int piece, int x, int y, int alpha, int size) {
     stamp(blocks[sizeIndex(size)][piece], x, y, size, alpha);
 }
@@ -440,10 +486,15 @@ void pspMetrisRender(SDL_Renderer* renderer) {
     // with nothing to show the screen is plain: never the GBA picture.
     if (!(wanted && inGame()) && psp::renderMenu()) return;
 
-    psp::clear(theme().background);
-    if (!inGame()) return;
+    if (!inGame()) {
+        psp::clear(theme().background);
+        return;
+    }
+    react();
+    psp::background(theme());
     drawWell();
     drawSides();
+    psp::backgroundSparks();
 
     int y = 90;
     for (const FloatText& t : floatingList) {

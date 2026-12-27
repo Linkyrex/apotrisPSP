@@ -16,6 +16,8 @@ struct Theme {
 };
 
 constexpr int kSkinSize = 12;
+enum { kBackgroundStars, kBackgroundBokeh, kBackgroundWaves, kBackgroundHorizon,
+       kBackgroundBlocks, kBackgroundPlain, kBackgroundCount };
 enum { kColourSlots = 9 };      // seven pieces, background, playfield
 enum { kMenuSlots = 4 };        // menu background, bar, accent, text
 enum { kStyleGloss, kStyleFlat, kStyleBevel, kStyleOutline, kStyleDot,
@@ -35,6 +37,7 @@ struct Config {
     uint8_t menuTheme;   // 0 as the game, then the presets, then own colours
     uint8_t ownMenu;     // the player has made own menu colours
     uint8_t menuColours[kMenuSlots][3];
+    uint8_t background;  // what moves behind the game and the menus
 };
 
 Config& config();
@@ -48,6 +51,7 @@ int menuThemeCount();
 const char* menuThemeName(int i);
 const Theme& menuThemeAt(int i);
 const Theme& menuTheme();
+const char* backgroundName(int i);
 extern int lookVersion;       // bumped when textures must be rebuilt
 inline void lookChanged() { lookVersion++; }
 

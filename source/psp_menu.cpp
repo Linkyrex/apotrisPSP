@@ -88,23 +88,7 @@ void place(int font, const std::string& text, int x, int y, int gbaWidth, Rgb co
     drawText(font, text, px, sy(y) + sy(4) - fontHeight(font) / 2, color);
 }
 
-void backdrop() {
-    clear(menuTheme().background);
-    static int frame = 0;
-    frame++;
-    static const int kShapes[7][4][2] = {
-        {{0, 0}, {1, 0}, {2, 0}, {3, 0}}, {{0, 0}, {0, 1}, {1, 1}, {2, 1}},
-        {{2, 0}, {0, 1}, {1, 1}, {2, 1}}, {{0, 0}, {1, 0}, {0, 1}, {1, 1}},
-        {{1, 0}, {2, 0}, {0, 1}, {1, 1}}, {{1, 0}, {0, 1}, {1, 1}, {2, 1}},
-        {{0, 0}, {1, 0}, {1, 1}, {2, 1}}};
-    for (int i = 0; i < 10; i++) {
-        const int piece = (i * 3) % 7;
-        const int x = (i * 137 + 23) % 450;
-        const int y = (i * 89 + frame * (2 + i % 3) / 6) % 330 - 40;
-        for (const auto& c : kShapes[piece])
-            block(piece, x + c[0] * 13, y + c[1] * 13, 34);
-    }
-}
+void backdrop() { background(menuTheme()); }
 
 // The word sprites that are on screen right now.
 struct Word { std::string text; int x, y, palette; bool slow; };
