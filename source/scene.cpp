@@ -1,4 +1,5 @@
 #include "scene.hpp"
+#include "sceneModes.hpp"
 #include "def.h"
 #include "logging.h"
 #include <list>
@@ -17,7 +18,7 @@ void SimpleListScene::init() {
 
     int index = -1;
     int counter = 0;
-    for (auto option : optionList) {
+    for (const auto& option : optionList) {
         if (option == previousElement) {
             index = counter;
             break;
@@ -224,32 +225,37 @@ void SimpleListScene::draw() {
     }
 
     if (refreshText) {
-        scrollText = getDescription(currentOption);
-        clearSpriteTiles(672, 144, 1);
-        if (scrollText != "") {
-            scrollTextLength = getVariableWidth(scrollText);
+        std::string nextText = getDescription();
+        if (nextText != scrollText) {
+            scrollText = nextText;
+            clearSpriteTiles(672, 144, 1);
+            if (!scrollText.empty()) {
+                scrollTextLength = getVariableWidth(scrollText);
 
-            const int width = (savefile->settings.aspectRatio == 0) ? 240 : 214;
+                const int width = (savefile->settings.aspectRatio == 0) ? 240 : 214;
 
-            endDelay = 0;
-            scrollOffset = -max((width - scrollTextLength), 0) / 2;
-            scrollDelay = 0;
-            scrollingText[0]->setTextSlow(scrollText);
+                endDelay = 0;
+                scrollOffset = -max((width - scrollTextLength), 0) / 2;
+                scrollDelay = 0;
+                scrollingText[0]->setTextSlow(scrollText);
 
 #if defined(TE) || defined(N3DS)
-            for (int i = 0; i < 2; i++) {
-                sprite_unhide(scrollSideSprites[i], ATTR0_AFF);
-                sprite_set_pos(scrollSideSprites[i],
-                               240 / 2 +
-                                   ((i * 2) - 1) *
-                                       (min(scrollTextLength, width) / 2) -
-                                   16 * (i == 0),
-                               152 - 4);
-            }
+                if (showBlockScrollMarkers()) {
+                    for (int i = 0; i < 2; i++) {
+                        sprite_unhide(scrollSideSprites[i], ATTR0_AFF);
+                        sprite_set_pos(scrollSideSprites[i],
+                                       240 / 2 +
+                                           ((i * 2) - 1) *
+                                               (min(scrollTextLength, width) / 2) -
+                                           16 * (i == 0),
+                                       152 - 4);
+                    }
+                }
 #endif
-        } else {
-            for (int i = 0; i < 2; i++) {
-                sprite_hide(scrollSideSprites[i]);
+            } else {
+                for (auto& scrollSideSprite : scrollSideSprites) {
+                    sprite_hide(scrollSideSprite);
+                }
             }
         }
     }
@@ -279,7 +285,7 @@ bool SimpleListScene::control() {
         previousElement = name();
         previousSelection = selection;
 
-        if (path.size())
+        if (!path.empty())
             path.pop_back();
 
         changeScene(previousScene(), Transitions::FADE);
@@ -370,7 +376,7 @@ bool SimpleListScene::control() {
 }
 
 void SimpleListScene::update() {
-    canDraw = 1;
+    canDraw = true;
     key_poll();
 
     cursorFloat += 6;
@@ -410,7 +416,7 @@ void SimpleListScene::update() {
     for (int i = 0; i < 3; i++) {
         scrollingText[i]->setScroll(scrollOffset);
         scrollingText[i]->show(12 * 8 * i + 13 * savefile->settings.aspectRatio,
-                               160 - 8, 14);
+                               scrollTextY(), 14);
     }
 
     control();
@@ -429,11 +435,11 @@ void SimpleListScene::deinit() {
 
     clearText();
 
-    for (int i = 0; i < MAX_WORD_SPRITES; i++)
-        delete wordSprites[i];
+    for (auto& wordSprite : wordSprites)
+        delete wordSprite;
 
-    for (int i = 0; i < 3; i++)
-        delete scrollingText[i];
+    for (auto& i : scrollingText)
+        delete i;
 
 #ifdef N3DS
     // Reset scroll for falling blocks:
@@ -441,7 +447,11 @@ void SimpleListScene::deinit() {
 #endif
 }
 
-Scene* ModeListScene::previousScene() { return new MainMenuScene(); }
+#ifndef MULTIBOOT
+std::function<Scene*()> ModeListScene::previousScene() { return []{ return new MainMenuScene(); }; }
+#else
+std::function<Scene*()> ModeListScene::previousScene() { return []{ return new MultBattleScene(); }; }
+#endif
 
 void OptionListScene::init() {
     loadTiles(2, 102, sprite37tiles_bin, sprite37tiles_bin_size / 32);
@@ -462,7 +472,7 @@ void OptionListScene::init() {
     selection = 0;
 
     auto it = elementList.begin();
-    while (!elementList.empty() && (*it)->getCurrentOption() == "\n") {
+    while (!elementList.empty() && !(*it)->isSelectable()) {
         selection++;
         it++;
     }
@@ -515,7 +525,7 @@ void OptionListScene::init() {
 
     enableBlend((0b101110 << 8) + (1 << 6) + (1 << 3));
 
-    if (name() != "") {
+    if (!name().empty()) {
         bool found = false;
         int count = 0;
         auto it = path.begin();
@@ -529,7 +539,7 @@ void OptionListScene::init() {
         }
 
         if (found) {
-            int n = path.size() - count;
+            unsigned int n = path.size() - (count + 1);
             for (int i = 0; i < n; i++)
                 path.pop_back();
         } else {
@@ -665,9 +675,9 @@ void OptionListScene::draw() {
     const int width = (savefile->settings.aspectRatio == 0) ? 240 : 214;
 
     if (refreshText) {
-        scrollText = getDescription(currentOption);
+        scrollText = getDescription();
         clearSpriteTiles(672, 144, 1);
-        if (scrollText != "") {
+        if (!scrollText.empty()) {
             scrollTextLength = getVariableWidth(scrollText);
 
             endDelay = 0;
@@ -689,8 +699,8 @@ void OptionListScene::draw() {
         } else {
             scrollingText[0]->setTextSlow(scrollText);
 
-            for (int i = 0; i < 2; i++) {
-                sprite_hide(scrollSideSprites[i]);
+            for (auto& scrollSideSprite : scrollSideSprites) {
+                sprite_hide(scrollSideSprite);
             }
         }
     }
@@ -709,7 +719,7 @@ bool OptionListScene::control() {
         previousElement = name();
         previousSelection = selection;
 
-        if (path.size())
+        if (!path.empty())
             path.pop_back();
 
         changeScene(previousScene(), Transitions::FADE);
@@ -774,7 +784,7 @@ bool OptionListScene::control() {
             }
 
             --it;
-        } while ((*it)->getCurrentOption() == "\n");
+        } while (!(*it)->isSelectable());
 
         sfx(SFX_MENUMOVE);
         refreshText = true;
@@ -799,7 +809,7 @@ bool OptionListScene::control() {
 
             if (++it == elementList.end())
                 it = elementList.begin();
-        } while ((*it)->getCurrentOption() == "\n");
+        } while (!(*it)->isSelectable());
 
         sfx(SFX_MENUMOVE);
         refreshText = true;
@@ -822,7 +832,7 @@ bool OptionListScene::control() {
                 auto it = elementList.begin();
                 std::advance(it, n);
 
-                if ((*it)->getCurrentOption() == "\n") {
+                if (!(*it)->isSelectable()) {
                     if (n + dir >= 0 && n + dir <= options - 1) {
                         n += dir;
                     } else {
@@ -883,7 +893,7 @@ bool OptionListScene::control() {
 }
 
 void OptionListScene::update() {
-    canDraw = 1;
+    canDraw = true;
     key_poll();
 
     toggleBG(3, true);
@@ -954,14 +964,14 @@ void OptionListScene::deinit() {
         it++;
     }
 
-    for (int i = 0; i < MAX_WORD_SPRITES; i++)
-        delete wordSprites[i];
+    for (auto& wordSprite : wordSprites)
+        delete wordSprite;
 
-    for (int i = 0; i < 7; i++)
-        delete labels[i];
+    for (auto& label : labels)
+        delete label;
 
-    for (int i = 0; i < 3; i++)
-        delete scrollingText[i];
+    for (auto& i : scrollingText)
+        delete i;
 
 #ifdef N3DS
     // Reset scroll for falling blocks:

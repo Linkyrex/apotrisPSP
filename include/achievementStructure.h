@@ -1,7 +1,8 @@
+#pragma once
+
+#ifndef MULTIBOOT
 #include "blockEngine.hpp"
 #include "def.h"
-
-#pragma once
 
 struct StatusData {
     [[maybe_unused]] const unsigned int primaryMagic = 1689123404;
@@ -46,7 +47,7 @@ struct StatusData {
     // Methods for updating
     void update(Settings* settings) {
         tuning = getTuning();
-        UnpauseCountdown = &settings->pauseCountdown;
+        UnpauseCountdown = reinterpret_cast<int*>(&settings->pauseCountdown);
         Randomizer = &settings->randomizer;
     }
     void startGame() {
@@ -87,3 +88,4 @@ struct StatusData {
     }
 
 } __attribute((aligned(4)));
+#endif

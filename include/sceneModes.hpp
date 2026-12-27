@@ -1,5 +1,7 @@
 #pragma once
 
+#include <utility>
+
 #include "scene.hpp"
 
 class PlayOptionScene : public OptionListScene {
@@ -10,6 +12,7 @@ public:
 
     bool onScore = false;
     bool onStart = false;
+    bool deathRecordTextActive = false;
     int movingScore = 0;
 
     int movingScoreTimer = 0;
@@ -19,7 +22,7 @@ public:
 
     WordSprite startSprite = WordSprite(0, 20, 150);
 
-    std::string currentElement = "";
+    std::string currentElement;
 
     virtual bool getIfTime() { return false; };
     virtual bool getIfGrade() { return false; };
@@ -30,12 +33,12 @@ public:
     void setOptions();
     void resetScoreboard();
 
-    void init();
-    bool control();
-    void draw();
-    void update();
+    void init() override;
+    bool control() override;
+    void draw() override;
+    void update() override;
 
-    Scene* previousScene() { return new ModeListScene(); };
+    std::function<Scene*()> previousScene() override { return []{ return new ModeListScene(); }; };
 };
 
 class LevelSelectorElement : public Element {
@@ -138,15 +141,15 @@ public:
         return *it;
     }
 
-    StringSelectorElement(std::list<std::string> list) {
-        optionList = list;
+    explicit StringSelectorElement(std::list<std::string> list) {
+        optionList = std::move(list);
         options = optionList.size();
     }
 
     StringSelectorElement(std::string newLabel, std::list<std::string> list) {
-        optionList = list;
+        optionList = std::move(list);
         options = optionList.size();
-        label = newLabel;
+        label = std::move(newLabel);
     }
 };
 
@@ -157,7 +160,7 @@ public:
     std::list<int> optionList;
     std::string label;
 
-    virtual int getValue() override {
+    int getValue() override {
         if (value > (int)optionList.size())
             return 0;
 
@@ -209,21 +212,21 @@ public:
         return std::to_string(*it);
     }
 
-    IntSelectorElement(std::list<int> list) {
-        optionList = list;
+    explicit IntSelectorElement(std::list<int> list) {
+        optionList = std::move(list);
         options = optionList.size();
     }
 
     IntSelectorElement(std::string newLabel, std::list<int> list) {
-        optionList = list;
+        optionList = std::move(list);
         options = optionList.size();
-        label = newLabel;
+        label = std::move(newLabel);
     }
 
     IntSelectorElement(std::string newLabel, std::list<int> list, int _value) {
-        optionList = list;
+        optionList = std::move(list);
         options = optionList.size();
-        label = newLabel;
+        label = std::move(newLabel);
         value = _value;
     }
 };
@@ -287,16 +290,17 @@ public:
         return std::get<1>(*it);
     }
 
-    TupleSelectorElement(std::list<std::tuple<int, std::string>> list) {
-        optionList = list;
-        options = optionList.size();
+    explicit TupleSelectorElement(
+        std::list<std::tuple<int, std::string>> list) {
+        optionList = std::move(list);
+        options = (int)optionList.size();
     }
 
     TupleSelectorElement(std::string newLabel,
                          std::list<std::tuple<int, std::string>> list) {
-        optionList = list;
-        options = optionList.size();
-        label = newLabel;
+        optionList = std::move(list);
+        options = (int)optionList.size();
+        label = std::move(newLabel);
     }
 };
 
@@ -308,7 +312,8 @@ public:
 
     std::list<Element*> getElementList() {
         return {
-            new StringSelectorElement("Type", {"Normal", "Zone"}),
+            new StringSelectorElement("Type",
+                                      {"Normal", "Zone", "Tower", "Cascade"}),
             new LevelSelectorElement(1, 20),
             new TupleSelectorElement("Lines",
                                      {
@@ -323,7 +328,10 @@ public:
     EntryBoard* getBoard(int submode, int goal) {
         if (submode == 0) {
             return &savefile->boards.marathon[goal];
-
+        } else if (submode == 2) {
+            return &savefile->boards.tower[goal];
+        } else if (submode == 3) {
+            return &savefile->boards.cascade[goal];
         } else {
             return &savefile->boards.zone[goal];
         }
@@ -386,9 +394,9 @@ public:
 
     std::list<Element*> getElementList() {
         return {
-            new TupleSelectorElement(
-                "Minutes",
-                {{3 * 3600, "3"}, {5 * 3600, "5"}, {10 * 3600, "10"}}),
+            new TupleSelectorElement("Minutes", {{3 * FRAMES_PER_MIN, "3"},
+                                                 {5 * FRAMES_PER_MIN, "5"},
+                                                 {10 * FRAMES_PER_MIN, "10"}}),
         };
     };
 
@@ -412,7 +420,7 @@ public:
     std::string name() { return "Blitz"; };
 
     BlitzScene() {
-        goal = 2 * 3600;
+        goal = 2 * FRAMES_PER_MIN;
         level = 1;
     }
 };
@@ -511,11 +519,38 @@ public:
 };
 
 class ZenScoreElement : public Element {
+    StringSelectorElement* selector;
+
+public:
+    ZenScoreElement(StringSelectorElement* s) : selector(s) {}
+
     std::string getLabel() override { return "Score"; }
 
     std::string getCurrentOption() override {
-        return std::to_string(savefile->boards.zen);
+        if (selector->getValue() == 0) {
+            return std::to_string(savefile->boards.zen);
+        } else if (selector->getValue() == 1) {
+            return std::to_string(savefile->boards.zenZone);
+        } else if (selector->getValue() == 2) {
+            return std::to_string(savefile->boards.zenTower);
+        } else {
+            return std::to_string(savefile->boards.zenCascade);
+        }
     }
+
+    bool isSelectable() override { return false; }
+
+    std::string getCursor(std::string text) override { return text; }
+};
+
+class ZenLinesElement : public Element {
+    std::string getLabel() override { return "Lines Cleared"; }
+
+    std::string getCurrentOption() override {
+        return std::to_string(savefile->boards.zenLines);
+    }
+
+    bool isSelectable() override { return false; }
 
     std::string getCursor(std::string text) override { return text; }
 };
@@ -525,10 +560,16 @@ public:
     BlockEngine::Modes getMode() { return BlockEngine::ZEN; };
 
     std::list<Element*> getElementList() {
+        StringSelectorElement* sel = new StringSelectorElement(
+            "Type", {"Normal", "Zone", "Tower", "Cascade"});
         return {
-            new ZenScoreElement(),
+            sel,
+            new ZenScoreElement(sel),
+            new ZenLinesElement(),
         };
     };
+
+    void update();
 
     std::string name() { return "Zen"; };
 };
@@ -551,24 +592,101 @@ public:
 
 class MultBattleScene : public PlayOptionScene {
 public:
-    BlockEngine::Modes getMode() { return BlockEngine::BATTLE; };
+    BlockEngine::Modes getMode() override { return BlockEngine::BATTLE; };
 
-    std::list<Element*> getElementList() { return {}; };
+    int winTargetIndex = 1; // 0=3, 1=5, 2=7
+    const int winTargets[3] = {3, 5, 7};
+    bool choosingWinTarget = false;
 
-    void init();
-    bool control();
-    void update();
-    void deinit();
-    void draw();
+    std::list<Element*> getElementList() override { return {}; };
 
-    std::string name() { return "2P Battle"; };
+    void init() override;
+    bool control() override;
+    void update() override;
+    void deinit() override;
+    void draw() override;
+    void start() override;
+
+    std::string name() override { return "Multi Battle"; };
+
+    void showReadyPlayers();
+    void showWinTargetSelection();
+    void showWinTargetCursor();
+    void handleConnectionDisplay();
+    void handleReadyStatus();
+
+    void hideReadyPlayers();
+
+#ifdef MULTIBOOT
+    std::function<Scene*()> previousScene() override { return []{ return new MultBattleScene(); }; };
+#endif
+
 #ifdef GBA
 private:
     interrupt_vector rumbleHandler = nullptr;
+#else
+    bool matchMake = false;
+
+    explicit MultBattleScene();
+    explicit MultBattleScene(std::string roomId);
 #endif
 };
 
 #ifndef MULTIBOOT
+
+#ifdef GBA
+class SinglePakWirelessScene : public PlayOptionScene {
+private:
+    enum MultibootState { NOT_READY, READY, FAILED_INIT, NONE };
+    MultibootState multibootState = NOT_READY;
+    u8 lastPlayerCount = 255;
+    u8 lastProgress = 255;
+    Link::AsyncMultiboot::Result lastResult =
+        Link::AsyncMultiboot::Result::NONE;
+
+public:
+    BlockEngine::Modes getMode() override { return BlockEngine::BATTLE; };
+
+    std::list<Element*> getElementList() override { return {}; };
+
+    void init() override;
+    bool control() override;
+    void update() override;
+    void deinit() override;
+    void draw() override;
+
+    std::string name() override { return "Wireless Pak"; };
+
+    void pumpMultibootFeed();
+    void startMultibootTransfer();
+};
+
+class SinglePakWiredScene : public PlayOptionScene {
+private:
+    enum MultibootState { NOT_READY, READY, FAILED_INIT, NONE };
+    MultibootState multibootState = NOT_READY;
+    u8 lastPlayerCount = 255;
+    u8 lastProgress = 255;
+    Link::AsyncMultiboot::Result lastResult =
+        Link::AsyncMultiboot::Result::NONE;
+
+public:
+    BlockEngine::Modes getMode() override { return BlockEngine::BATTLE; };
+
+    std::list<Element*> getElementList() override { return {}; };
+
+    void init() override;
+    bool control() override;
+    void update() override;
+    void deinit() override;
+    void draw() override;
+
+    std::string name() override { return "Wired Pak"; };
+
+    void pumpMultibootFeed();
+    void startMultibootTransfer();
+};
+#endif
 
 class CPUBattleScene : public PlayOptionScene {
 public:

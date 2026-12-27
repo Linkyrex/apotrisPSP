@@ -1,6 +1,7 @@
 #pragma once
 #include "blockEngine.hpp"
 #include "platform.hpp"
+#include <algorithm>
 
 typedef struct Highscore {
     char name[9];
@@ -25,7 +26,7 @@ typedef struct Gradeboard {
     s8 grade[5];
 } ALIGN(4) Gradeboard;
 
-typedef struct Keys {
+typedef struct GameKeys {
     int moveLeft;
     int moveRight;
     int rotateCCW;
@@ -37,7 +38,7 @@ typedef struct Keys {
     int zone;
 
     int placeHolder[19];
-} ALIGN(4) Keys;
+} ALIGN(4) GameKeys;
 
 typedef struct MenuKeys {
     int up;
@@ -83,6 +84,7 @@ typedef struct GraphicsOptions {
     s8 aspectRatio;
     s8 screenShakeType;
     s8 clearDirection;
+    bool smoothGravity;
 
     int placeHolder[6];
 } ALIGN(4) GraphicsOptions;
@@ -94,6 +96,12 @@ typedef struct SongDisabling {
     int menuBits[4];
     int gameBits[4];
 } ALIGN(4) SongDisabling;
+
+typedef struct GBASleepOptions {
+    u32 autosleepDelay;
+    u32 autosleepWakeCombo;
+    u32 sleepWakeCombo;
+} ALIGN(4) GBASleepOptions;
 
 typedef struct Settings {
     bool announcer;
@@ -123,13 +131,13 @@ typedef struct Settings {
     int dropProtectionFrames;
     bool abHold;
 
-    Keys keys;
+    GameKeys keys;
 
     int clearEffect;
     bool resetHoldType;
     bool placeEffect;
     bool resetHoldToggle;
-    int rumble;
+    int rumbleStrength;
     int diagonalType;
     bool delaySoftDrop;
     int backgroundGradient;
@@ -162,7 +170,10 @@ typedef struct Settings {
 #endif
     int peek;
     int moveSfx;
-    int pauseCountdown;
+    bool pauseCountdown;
+    bool interruptCountdown;
+    u8 rumbleUpdateRate;
+    u8 rumbleStyle;
     int clearText;
     int randomizer;
 
@@ -185,7 +196,30 @@ typedef struct Settings {
 #endif
     int shaders;
 
-    int placeHolder[29];
+    GBASleepOptions sleep;
+    bool gameBoyPlayerSupport;
+    u8 rumbleCartType;
+    u8 ezFlash3in1Strength;
+    u8 zoneRumbleMode;
+
+    int batteryDisplay;
+
+    int touchOpacity;
+    int touchVibration;
+
+    int zoomPortrait;
+    bool portraitOffset;
+    bool smoothGravity;
+    int sonicDrop;
+
+    int placeHolder[19];
+
+#ifdef ANDROID
+    Layout onScreenLayouts[2];
+    int touchSnapGrid;
+#else
+    int layoutPlaceHolder[10 * 2 * 5 + 1];
+#endif
 
 } ALIGN(4) Settings;
 
@@ -231,6 +265,41 @@ typedef struct SaveEntry {
     int value;
 } ALIGN(4) SaveEntry;
 
+constexpr s16 packDeathGrade(int grade, int level) {
+    return ((std::clamp(level, 0, 1300) + 1) << 4) | std::clamp(grade, 0, 13);
+}
+
+constexpr int getDeathGrade(s16 packedGrade) {
+    return packedGrade < 0 ? 0 : std::min(packedGrade & 0xf, 13);
+}
+
+constexpr bool hasDeathLevel(s16 packedGrade) { return packedGrade >= 16; }
+
+constexpr int getDeathRankingLevel(s16 packedGrade) {
+    if (!hasDeathLevel(packedGrade))
+        return getDeathGrade(packedGrade) * 100;
+
+    return std::min((packedGrade >> 4) - 1, 1300);
+}
+
+inline bool qualifiesDeathRecord(s16 packedGrade, int time,
+                                 const SaveEntry& previous) {
+    if (previous.value == 0)
+        return true;
+
+    const int grade = getDeathGrade(packedGrade);
+    const int previousGrade = getDeathGrade(previous.grade);
+    if (grade != previousGrade)
+        return grade > previousGrade;
+
+    const int level = getDeathRankingLevel(packedGrade);
+    const int previousLevel = getDeathRankingLevel(previous.grade);
+    if (level != previousLevel)
+        return level > previousLevel;
+
+    return time <= previous.value;
+}
+
 typedef struct EntryBoard {
     SaveEntry entries[5];
 } ALIGN(4) EntryBoard;
@@ -265,6 +334,12 @@ typedef struct ModeBoards {
     EntryBoard zone[4];
     u32 zen;
     EntryBoard death[2];
+    EntryBoard tower[4];
+    u32 zenTower;
+    u32 zenLines;
+    EntryBoard cascade[4];
+    u32 zenCascade;
+    u32 zenZone;
 } ALIGN(4) ModeBoards;
 
 class Save {
@@ -277,11 +352,12 @@ public:
 
     ModeBoards boards;
 
-    int placeHolder[963];
+    int placeHolder[799];
 
     TotalStats stats;
 
-    int placeHolder2[87];
+    u32 donationDismissed = 0;
+    int placeHolder2[86];
 
     Skin customSkins[MAX_CUSTOM_SKINS];
 
@@ -294,18 +370,45 @@ public:
 
 typedef struct ReplayHeader {
     u8 tag;
-    u32 length;
+    u32 length; // move count
     u32 duration;
     u32 seed;
+    u32 rawLength; // byte length of delta-encoded data in rawMoves
 
     BlockEngine::Options options;
 
-    int placeholder[240];
+    int endScore;
+    int endLinesCleared;
+    int endLevel;
+    int endWon;
+    int endLost;
+
+    // mode-specific fields
+    int endGrade;
+    int endCoolCount;
+    int endCreditGrade;
+    int endPieceCounter;
+    int endLinesSent;
+    int endRegretCount;
+    int endTowerScrollCount;
+    int endStackHeight;
+
+    int endClears[4];
+    int endTSpins;
+    int endPerfectClears;
+    int endMaxStreak;
+    int endMaxCombo;
+    int endHolds;
+    int endMaxZonedLines;
+    int endSecretGrade;
+    int endInGameTimer;
+
+    int placeholder[214];
 } ALIGN(4) ReplayHeader;
 
 typedef struct Replay {
     ReplayHeader header;
-    uint32_t moves[4096];
+    uint8_t rawMoves[REPLAY_BUF_SIZE];
 } ALIGN(4) Replay;
 
 extern Save* savefile;

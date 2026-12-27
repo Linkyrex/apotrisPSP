@@ -27,6 +27,7 @@ void setDefaultKeys();
 void resetSkins(Save* save);
 void setDefaults(Save* save, int depth);
 void setDefaultGraphics(Save* save, int depth);
+void setDefaultLayouts(Save* save);
 void applySaveChanges(u8* newSave, u8* oldSave, int newSize);
 void convertScores(Save* save);
 
@@ -34,8 +35,9 @@ const SaveChange saveChanges[] = {
     SaveChange(0x50, 132, 20 * 4), // add zone + buffer to keys
     SaveChange(0x50, 3120, 4096),  // add zone + buffer to scoreboards
     SaveChange(0x51, 624, 192),    // add zone + buffer to scoreboards
+    SaveChange(0x53, 816, 404),    // add persisted touch-layout storage
 };
-int changeLength = 3;
+int changeLength = 4;
 
 // Hash entire save file deterministically
 u32 hashSave() {
@@ -48,6 +50,7 @@ u32 hashSave() {
 }
 
 void loadSave() {
+
     delete savefile;
 
     savefile = new Save();
@@ -59,7 +62,7 @@ void loadSave() {
     if (savefile->newGame >= 0x50 && savefile->newGame <= 0x51) {
 #if defined(PC) || defined(WEB)
 
-        Keys keys = savefile->settings.keys;
+        GameKeys keys = savefile->settings.keys;
 
         savefile->settings.keys = {
             .moveLeft = (SDL_CONTROLLER_BUTTON_DPAD_LEFT << 16) |
@@ -136,37 +139,9 @@ void loadSave() {
         memcpy32_fast(savefile, temp, pmSave / 4);
 
         delete temp;
-    } else if (savefile->newGame != SAVE_TAG) {
-        savefile = new Save();
-
-        setDefaults(savefile, 0);
-
-        setDefaultKeys();
-
-        resetSkins(savefile);
-
-        savefile->newGame = SAVE_TAG;
-        // Set initial seed deterministic to save file (sampling will change it)
-        savefile->seed = (int)hashSave();
-    }
-
-    // fix invalid values, since I messed up conversion at some point
-    if ((savefile->settings.lightMode != 0) &&
-        (savefile->settings.lightMode != 1))
-        savefile->settings.lightMode = false;
-
-    if ((savefile->settings.rumble < 0) || (savefile->settings.rumble > 4))
-        savefile->settings.rumble = 0;
-
-    if (savefile->settings.irs < 0 || savefile->settings.irs > 1)
-        savefile->settings.irs = 1;
-    if (savefile->settings.ihs < 0 || savefile->settings.ihs > 1)
-        savefile->settings.ihs = 1;
-    if (savefile->settings.initialType < 0 ||
-        savefile->settings.initialType > 1)
-        savefile->settings.initialType = 1;
-
-    if (savefile->newGame != SAVE_TAG) {
+    } else if (savefile->newGame != SAVE_TAG && savefile->newGame >= 0x4b &&
+               savefile->newGame < SAVE_TAG) {
+        // Upgrade old saves
         Save* temp = new Save();
         u8* tmp = (u8*)temp;
 
@@ -179,12 +154,13 @@ void loadSave() {
         delete temp;
 
         switch (savefile->newGame) {
+        case 0x52:
+            setDefaults(savefile, 8);
+            break;
         case 0x51:
             setDefaults(savefile, 7);
             break;
         case 0x50:
-            setDefaults(savefile, 6);
-            break;
         case 0x4f:
             setDefaults(savefile, 6);
             break;
@@ -205,7 +181,61 @@ void loadSave() {
         }
 
         savefile->newGame = SAVE_TAG;
+    } else if (savefile->newGame != SAVE_TAG) {
+        // No tag recognized, create fresh save file.
+        // (this can be trigger-happy if misconfigured, maybe a prompt is in
+        // order to protect against errant triggers?)
+        savefile = new Save();
+
+        setDefaults(savefile, 0);
+
+        setDefaultKeys();
+
+        resetSkins(savefile);
+
+        savefile->newGame = SAVE_TAG;
+        // Set initial seed deterministic to save file (sampling will change it)
+        savefile->seed = (int)hashSave();
     }
+
+    // fix invalid values, since I messed up conversion at some point
+    if ((savefile->settings.lightMode != 0) &&
+        (savefile->settings.lightMode != 1))
+        savefile->settings.lightMode = false;
+
+    if ((savefile->settings.rumbleStrength < 0) ||
+        (savefile->settings.rumbleStrength > 8))
+        savefile->settings.rumbleStrength = 0;
+
+    if (savefile->settings.irs < 0 || savefile->settings.irs > 1)
+        savefile->settings.irs = 1;
+    if (savefile->settings.ihs < 0 || savefile->settings.ihs > 1)
+        savefile->settings.ihs = 1;
+    if (savefile->settings.initialType < 0 ||
+        savefile->settings.initialType > 1)
+        savefile->settings.initialType = 1;
+
+#ifdef ANDROID
+    if (savefile->settings.zoomPortrait < -1 ||
+        savefile->settings.zoomPortrait > 90) {
+        savefile->settings.zoomPortrait = savefile->settings.zoom;
+        savefile->settings.portraitOffset = true;
+    }
+
+    if (savefile->settings.touchSnapGrid < 0 ||
+        savefile->settings.touchSnapGrid > 100 ||
+        (savefile->settings.touchSnapGrid % 10) != 0)
+        savefile->settings.touchSnapGrid = 10;
+
+    if (savefile->settings.touchOpacity < 0 ||
+        savefile->settings.touchOpacity > 255)
+        savefile->settings.touchOpacity = 100;
+
+    if (savefile->settings.touchVibration < 0 ||
+        savefile->settings.touchVibration > 100 ||
+        (savefile->settings.touchVibration % 25) != 0)
+        savefile->settings.touchVibration = 50;
+#endif
 
     if (savefile->platform != PLATFORM) {
         auto oldPlatform = savefile->platform;
@@ -229,13 +259,16 @@ void loadSave() {
     }
 
 #ifdef GBA
+#ifndef MULTIBOOT
+    sleep_combo = get_sleep_combo(savefile->settings.sleep.sleepWakeCombo);
     status.update(&savefile->settings);
+#endif
 #endif
     saveSavefile();
 }
 
-Keys getDefaultGameKeys() {
-    Keys k;
+GameKeys getDefaultGameKeys() {
+    GameKeys k;
 
 #if defined(PC) || defined(WEB)
     k = {
@@ -321,6 +354,7 @@ void setDefaultHandling(Save* save) {
     save->settings.arr = 2;
     save->settings.sfr = 2;
     save->settings.delaySoftDrop = false;
+    save->settings.sonicDrop = false;
     save->settings.dropProtection = true;
     save->settings.dropProtectionFrames = 8;
 
@@ -350,6 +384,7 @@ void setDefaults(Save* save, int depth) {
         save->settings.announcer = true;
         save->settings.finesse = false;
         save->settings.das = 11;
+        save->settings.sonicDrop = false;
         save->settings.arr = 2;
         save->settings.sfr = 2;
         save->settings.dropProtection = true;
@@ -387,7 +422,7 @@ void setDefaults(Save* save, int depth) {
     }
 
     if (depth < 4) {
-        save->settings.rumble = 0;
+        save->settings.rumbleStrength = 0;
     }
 
     if (depth < 5) {
@@ -415,7 +450,7 @@ void setDefaults(Save* save, int depth) {
         save->settings.irs = true;
         save->settings.ihs = true;
         save->settings.initialType = 1;
-        save->settings.resetHoldToggle = 0;
+        save->settings.resetHoldToggle = false;
 
         // check if select is already bound - if not, bind it to zone activation
         int* keys = (int*)&save->settings.keys;
@@ -461,11 +496,15 @@ void setDefaults(Save* save, int depth) {
         save->settings.rotationSystem = BlockEngine::SRS;
         save->settings.randomizer = BlockEngine::BAG_7;
         save->settings.zoom = -1;
+        save->settings.zoomPortrait = -1;
+        save->settings.portraitOffset = true;
 #ifdef N3DS
         save->settings.n3dsMainScreenIsTop = true;
         save->settings.n3dsScaleMode = n3ds::ScaleMode::SCALED_SHARP;
         save->settings._n3dsPlaceholder1 = 0;
         save->settings._n3dsPlaceholder2 = 0;
+#elif defined(ANDROID)
+        save->settings.integerScale = false;
 #else
         save->settings.integerScale = true;
 #endif
@@ -532,8 +571,57 @@ void setDefaults(Save* save, int depth) {
 
     setDefaultGraphics(save, depth);
 
-    for (int i = 0; i < 5; i++) {
-        saveToProfile(&save->settings.profiles[i], &save->settings);
+    if (depth < 7) {
+        for (int i = 0; i < 5; i++) {
+            saveToProfile(&save->settings.profiles[i], &save->settings);
+        }
+    }
+
+    if (depth < 9) {
+        save->settings.zoneRumbleMode = 1; // Set to Continuous Zone Rumble
+        save->settings.rumbleStyle = 1;    // Set to new Dynamic rumble!
+        save->settings.rumbleStrength =
+            save->settings.rumbleStrength *
+            2; // Scale old value to new scale (0-4 -> 0-8)
+
+        // -- GBA Specific-settings
+        save->settings.sleep.autosleepDelay = 0; // Disable Autosleep
+        save->settings.sleep.autosleepWakeCombo =
+            1; // Use any button to wake from Autosleep
+        save->settings.sleep.sleepWakeCombo =
+            1; // Use L+R+Select as default Sleep/Wake combo.
+
+        save->settings.rumbleCartType =
+            0; // Use ROM GPIO as default Rumble Cart type, most common and
+               // least likely to cause issues.
+        save->settings.rumbleUpdateRate =
+            0; // Default to using VBlank for Rumble Pattern ISR
+
+        save->settings.ezFlash3in1Strength =
+            EZFLASH_RUMBLE_IGNORE; // By default, 3-in-1 support should be
+                                   // disabled.
+        // -- End of GBA-specifics
+
+        memset32_fast(savefile->boards.tower, 0, sizeof(EntryBoard) * 4 / 4);
+        savefile->boards.zenLines = 0;
+        savefile->boards.zenTower = 0;
+
+        memset32_fast(savefile->boards.cascade, 0, sizeof(EntryBoard) * 4 / 4);
+        savefile->boards.zenCascade = 0;
+        savefile->boards.zenZone = 0;
+
+#ifdef ANDROID
+        std::vector<Layout> layouts = getDefaultLayouts();
+
+        save->settings.onScreenLayouts[0] = layouts[0];
+        save->settings.onScreenLayouts[1] = layouts[1];
+        save->settings.touchSnapGrid = 10;
+        save->settings.touchOpacity = 100;
+        save->settings.touchVibration = 50;
+#endif
+
+        savefile->settings.smoothGravity = true;
+        savefile->settings.batteryDisplay = true;
     }
 }
 
@@ -546,7 +634,10 @@ bool compareLocation(const SaveChange& first, const SaveChange& second) {
 }
 
 void applySaveChanges(u8* newSave, u8* oldSave, int newSize) {
-    int migSize = 3876;
+    int migSize = newSize;
+    for (int j = 0; j < changeLength; j++)
+        migSize -= saveChanges[j].size;
+
     bool changed = false;
 
     int oldPos = 0;
@@ -721,6 +812,7 @@ void profileToSave(GraphicsOptions* profile, Settings* settings) {
 #endif
     settings->screenShakeType = profile->screenShakeType;
     settings->clearDirection = profile->clearDirection;
+    settings->smoothGravity = profile->smoothGravity;
 }
 
 void saveToProfile(GraphicsOptions* profile, Settings* settings) {
@@ -747,13 +839,14 @@ void saveToProfile(GraphicsOptions* profile, Settings* settings) {
 #endif
     profile->screenShakeType = settings->screenShakeType;
     profile->clearDirection = settings->clearDirection;
+    profile->smoothGravity = settings->smoothGravity;
 }
 
 void autosave() {
     if (!savefile->settings.autosave || multiplayer)
         return;
 
-    if (framesSinceLastSave < savefile->settings.autosave * 5 * 3600)
+    if (framesSinceLastSave < savefile->settings.autosave * 5 * FRAMES_PER_MIN)
         return;
 
     saveSavefile();

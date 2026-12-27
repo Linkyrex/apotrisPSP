@@ -1,5 +1,6 @@
 #pragma once
 
+#ifndef MULTIBOOT
 #include "scene.hpp"
 
 class PlayTimeElement : public Element {
@@ -184,6 +185,19 @@ public:
     }
 };
 
+class MaxCascadeElement : public Element {
+public:
+    std::string getLabel() override { return "Max Cascade"; }
+
+    std::string getCursor(std::string text) override {
+        return " " + text + " ";
+    }
+
+    std::string getCurrentOption() override {
+        return std::to_string(savefile->stats.gameStats.maxCascade);
+    }
+};
+
 class SecretGradeElement : public Element {
 public:
     std::string getLabel() override { return "Max Secret Grade"; }
@@ -222,10 +236,11 @@ public:
             new TriplesElement(),        new QuadsElement(),
             new TSpinsElement(),         new PerfectClearsElement(),
             new MaxStreakElement(),      new MaxComboElement(),
-            new MaxZonedLinesElement(),  new SecretGradeElement(),
-            new HighestLevelElement(),
+            new MaxZonedLinesElement(),  new MaxCascadeElement(),
+            new SecretGradeElement(),    new HighestLevelElement(),
         };
     };
 
-    Scene* previousScene() { return new MainMenuScene(); };
+    std::function<Scene*()> previousScene() { return []{ return new MainMenuScene(); }; };
 };
+#endif

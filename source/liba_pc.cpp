@@ -2,22 +2,40 @@
 #include <string>
 
 #ifdef TE
+#include "LinkWebRTC.hpp"
 #include "Tilengine.h"
 #include "def.h"
+#include "liba_pc.h"
+#include "matchmakingQueue.hpp"
 #include "logging.h"
+#include "multiplayerClasses.h"
 #include "scene.hpp"
-#include "stdarg.h"
-#include "stddef.h"
 #include <cmath>
+#include <cstdarg>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <list>
 
+#include "sprite62tiles_bin.h"
+#include "sprite63tiles_bin.h"
+#include "sprite64tiles_bin.h"
+
 #include <map>
 
+#if defined(ANDROID)
+static int offsetx = (SCREEN_WIDTH - 240) * 0.5;
+static int offsety = (SCREEN_HEIGHT - 160) * 0.35;
+#else
 static int offsetx = (SCREEN_WIDTH - 240) / 2;
 static int offsety = (SCREEN_HEIGHT - 160) / 2;
+#endif
+
+LinkUniversal* linkUniversal = nullptr;
+MultiplayerLink* multiplayerLink = nullptr;
+std::string roomId;
+std::string exceptionReason;
 
 int spriteVOffset = 0;
 
@@ -28,6 +46,7 @@ int blendInfo = 0;
 void onHBlank(int line);
 uint8_t customBlend(uint8_t a, uint8_t b);
 void showFPS();
+void showBattery();
 
 std::list<float> fpsHistory;
 
@@ -45,13 +64,13 @@ public:
         r = _b;
     }
 
-    ColorSplit(u16 c) {
+    explicit ColorSplit(u16 c) {
         b = (((c) & 0x1f) << 3);
         g = (((c >> 5) & 0x1f) << (3));
         r = (((c >> 10) & 0x1f) << (3));
     }
 
-    ColorSplit(u32* c) {
+    explicit ColorSplit(const u32* c) {
         b = (*c >> (16 + 3)) & 0x1f;
         g = (*c >> (8 + 3)) & 0x1f;
         r = (*c >> (0 + 3)) & 0x1f;
@@ -66,10 +85,12 @@ static inline int rgb5to8(u16 color) {
 class LayerInfo {
 public:
     int id = -1;
-    bool enabled = true;
+    bool enabled = false;
     int priority = -1;
     int sbb = 0;
     int cbb = 0;
+    int x = 0;
+    int y = 0;
 };
 
 TLN_Palette palettes[32];
@@ -102,8 +123,8 @@ void platformInit() {
             TLN_SetGlobalPalette(i, palettes[i]);
     }
 
-    for (int i = 0; i < 4; i++) {
-        tilesets[i] = TLN_CreateTileset(512, 8, 8, palettes[0], NULL, NULL);
+    for (auto& tileset : tilesets) {
+        tileset = TLN_CreateTileset(512, 8, 8, palettes[0], nullptr, nullptr);
     }
 
     Tile tiles[TILEMAP_SIZE * TILEMAP_SIZE];
@@ -111,20 +132,40 @@ void platformInit() {
         for (int j = 0; j < TILEMAP_SIZE; j++)
             tiles[i * TILEMAP_SIZE + j].value = 0;
 
-    for (int i = 0; i < 32; i++) {
-        tilemaps[i] = TLN_CreateTilemap(64, 64, tiles, 0, tilesets[0]);
+    for (auto& tilemap : tilemaps) {
+        tilemap = TLN_CreateTilemap(64, 64, tiles, 0, tilesets[0]);
     }
 
-    spriteBitmap = TLN_CreateBitmap(1024 * 8, 64, 8);
+    spriteBitmap = TLN_CreateBitmap(1024 * 8, 8, 8);
 
     TLN_SetBitmapPalette(spriteBitmap, palettes[16]); //  NECESSARY ! ! !
     spriteset = TLN_CreateSpriteset(spriteBitmap, spriteData, 128);
+    TLN_SetSpritesetMapping1D(spriteset, true);
 
     TLN_SetRasterCallback(onHBlank);
 
     TLN_SetCustomBlendFunction(customBlend);
 
     windowInit();
+
+    linkUniversal = new LinkUniversal();
+    multiplayerLink = new MultiplayerLink(linkUniversal);
+}
+
+void shutdownMultiplayer() {
+    // Flush BYE before closing RTC.
+    if (multiplayerLink && multiplayerLink->active)
+        multiplayerLink->deactivate(true);
+    else if (linkUniversal)
+        linkUniversal->deactivate();
+    delete multiplayerLink;
+    multiplayerLink = nullptr;
+    delete linkUniversal;
+    linkUniversal = nullptr;
+#if !defined(WEB) && !defined(SWITCH) && !defined(PSP)
+    if (rtc::Cleanup().wait_for(std::chrono::seconds(10)) == std::future_status::timeout)
+        fprintf(stderr, "RTC cleanup timed out\n");
+#endif
 }
 
 void deinitialize() {
@@ -140,18 +181,19 @@ void deinitialize() {
     return;
 #endif
 
+    shutdownMultiplayer();
     TLN_Deinit();
 
     for (int i = 1; i < 4; i++)
         TLN_DeleteTileset(tilesets[i]);
 
-    for (int i = 0; i < 32; i++)
-        TLN_DeleteTilemap(tilemaps[i]);
+    for (auto& tilemap : tilemaps)
+        TLN_DeleteTilemap(tilemap);
 
     TLN_DeleteSpriteset(spriteset);
 
-    for (int i = 0; i < 32; i++)
-        TLN_DeletePalette(palettes[i]);
+    for (auto& palette : palettes)
+        TLN_DeletePalette(palette);
 
     free(framebuffer);
 }
@@ -253,29 +295,39 @@ void showSprites(int n) {
             continue;
         }
 
-        spriteData[counter].x = (sprite->tile_start) * 8;
+        spriteData[counter].x = sprite->tile_start * 64;
         spriteData[counter].y = 0;
         spriteData[counter].w = sprite->sx;
         spriteData[counter].h = sprite->sy;
 
         TLN_SetSpriteSet(counter, spriteset);
-        TLN_SetSpritesetData(spriteset, counter, &spriteData[counter], 0, 0);
+        TLN_SetSpritesetData(spriteset, counter, &spriteData[counter], nullptr,
+                             0);
         TLN_SetSpritePicture(counter, counter);
         TLN_SetSpritePalette(counter, palettes[sprite->palette + 16]);
         if (sprite->affine && !sprite->rotate) {
+            TLN_ResetSpriteRotation(counter);
             TLN_SetSpritePivot(counter, 0.5, 0.5);
-            log(sprite->scalex);
+
             TLN_SetSpriteScaling(counter, sprite->scalex, sprite->scaley);
             float scaleOffset = (1 + sprite->doubleSize) / 2.0;
+
             TLN_SetSpritePosition(
                 counter, sprite->x + offsetx + sprite->sx * scaleOffset,
                 sprite->y + offsety + sprite->sy * scaleOffset);
         } else if (sprite->affine && sprite->rotate) {
-            TLN_SetSpritePivot(counter, 0, 0);
-            TLN_SetSpritePosition(counter, sprite->x + offsetx,
-                                  sprite->y + offsety);
-            TLN_ResetSpriteScaling(counter);
+            TLN_SetSpritePivot(counter, 0.5, 0.5);
+            TLN_SetSpriteScaling(counter, sprite->scalex, sprite->scaley);
+
+            float scaleOffset = (sprite->doubleSize) ? 0 : 0.5;
+
+            const int sprite_x = sprite->x + offsetx - sprite->sx * scaleOffset;
+            const int sprite_y = sprite->y + offsety - sprite->sy * scaleOffset;
+
+            TLN_SetSpritePosition(counter, sprite_x, sprite_y);
+            TLN_SetSpriteRotation(counter, sprite->angle);
         } else {
+            TLN_ResetSpriteRotation(counter);
             TLN_SetSpritePosition(counter, sprite->x + offsetx,
                                   sprite->y + offsety);
             TLN_SetSpritePivot(counter, 0.0, 0.0);
@@ -390,38 +442,25 @@ void setLayerScroll(int layer, int x, int y) {
     if (!layerInfo[layer].enabled)
         return;
 
+    layerInfo[layer].x = x;
+    layerInfo[layer].y = y;
+
     TLN_SetLayerPosition(layerInfo[layer].id, x - offsetx, y - offsety);
 }
 
 void loadSpriteTiles(int index, const void* src, int lengthX, int lengthY) {
-
     u8* source = (u8*)src;
     const int count = lengthX * lengthY;
-    uint8_t tmp[8 * 8 * count];
+    uint8_t* base = TLN_GetBitmapPtr(spriteBitmap, 0, 0);
+
     for (int ii = 0; ii < count; ii++) {
+        uint8_t* dst = base + (index + ii) * 64;
         for (int i = 0; i < 8; i++) {
             for (int j = 0; j < 4; j++) {
-                tmp[ii * 64 + i * 8 + j * 2] =
-                    source[ii * 32 + i * 4 + j] & 0xf;
-                tmp[ii * 64 + i * 8 + j * 2 + 1] =
+                dst[i * 8 + j * 2] = source[ii * 32 + i * 4 + j] & 0xf;
+                dst[i * 8 + j * 2 + 1] =
                     (source[ii * 32 + i * 4 + j] >> 4) & 0xf;
             }
-        }
-    }
-
-    TLN_SpriteData d;
-    memcpy(d.name, "tile", 5);
-    d.w = 8;
-    d.h = 8;
-
-    int counter = 0;
-    for (int i = 0; i < lengthY; i++) {
-        for (int j = 0; j < lengthX; j++) {
-            d.x = 8 * (j + index);
-            d.y = 8 * i;
-
-            TLN_SetSpritesetData(spriteset, 127, &d, &tmp[counter * 64], 8);
-            counter++;
         }
     }
 }
@@ -430,31 +469,17 @@ void loadSpriteTilesPartial(int index, const void* src, int tx, int ty,
                             int lengthX, int lengthY, int rowLength) {
     u8* source = (u8*)src;
     const int count = lengthX * lengthY;
-    uint8_t tmp[8 * 8 * count];
+    uint8_t* base = TLN_GetBitmapPtr(spriteBitmap, 0, 0);
+    const int startTile = index + ty * rowLength + tx;
+
     for (int ii = 0; ii < count; ii++) {
+        uint8_t* dst = base + (startTile + ii) * 64;
         for (int i = 0; i < 8; i++) {
             for (int j = 0; j < 4; j++) {
-                tmp[ii * 64 + i * 8 + j * 2] =
-                    source[ii * 32 + i * 4 + j] & 0xf;
-                tmp[ii * 64 + i * 8 + j * 2 + 1] =
+                dst[i * 8 + j * 2] = source[ii * 32 + i * 4 + j] & 0xf;
+                dst[i * 8 + j * 2 + 1] =
                     (source[ii * 32 + i * 4 + j] >> 4) & 0xf;
             }
-        }
-    }
-
-    TLN_SpriteData d;
-    memcpy(d.name, "tile", 5);
-    d.w = 8;
-    d.h = 8;
-
-    int counter = 0;
-    for (int i = 0; i < lengthY; i++) {
-        for (int j = 0; j < lengthX; j++) {
-            d.x = 8 * (j + index + tx);
-            d.y = 8 * (i + ty);
-
-            TLN_SetSpritesetData(spriteset, 127, &d, &tmp[counter * 64], 8);
-            counter++;
         }
     }
 }
@@ -486,7 +511,7 @@ void setTiles(int tilemap, int index, int count, u32 value) {
     if (count == 32 * 32)
         count = TILEMAP_SIZE * TILEMAP_SIZE;
 
-    TLN_Tile t = new Tile();
+    auto t = new Tile();
     t->value = value;
 
     for (int i = index; i < count + index; i++) {
@@ -514,22 +539,8 @@ void setPaletteColor(int palette, int index, u16 color, int count) {
 }
 
 void clearSpriteTiles(int index, int lengthX, int lengthY) {
-    uint8_t tmp[8 * 8];
-    memset(tmp, 0, 8 * 8);
-
-    TLN_SpriteData d;
-    memcpy(d.name, "clear", 6);
-    d.w = 8;
-    d.h = 8;
-
-    for (int i = 0; i < lengthY; i++) {
-        d.y = 8 * i;
-        for (int j = 0; j < lengthX; j++) {
-            d.x = 8 * (j + index);
-
-            TLN_SetSpritesetData(spriteset, 127, &d, tmp, 8);
-        }
-    }
+    uint8_t* base = TLN_GetBitmapPtr(spriteBitmap, 0, 0);
+    memset(base + index * 64, 0, lengthX * lengthY * 64);
 }
 
 void sprite_enable_mosaic(OBJ_ATTR* sprite) {}
@@ -547,21 +558,13 @@ void sprite_set_size(OBJ_ATTR* sprite, FIXED size, int aff_id) {
 
 void sprite_rotscale(OBJ_ATTR* sprite, FIXED sizex, FIXED sizey, int angle,
                      int aff_id) {
-    // sprite->affine = false;
-    sprite->flipx = (sizex < 0);
-    // sprite->flipy = (sizey < 0);
-
-    int n = angle / 0x4000;
-
-    if ((abs(n)) % 2 == 1) {
-        sprite->rotate = true;
-    }
-
-    // if(n > 1){
-    //     sprite->flipy = !sprite->flipy;
-    // }
-
-    // sprite_set_size(sprite, sizex, aff_id);
+    sprite->scalex = fx2float(sizex);
+    sprite->scaley = fx2float(sizey);
+    sprite->angle = ((float)angle * 360.0f) /
+                    65536.0f; // Convert from fixed-point to degrees
+    sprite->affine = true;
+    sprite->rotate = true;
+    // sprite->rotate = (sprite->angle != 0.0f);
 };
 
 void sprite_enable_affine(OBJ_ATTR* sprite, int affineId, bool doubleSize) {
@@ -754,18 +757,8 @@ void clr_rgbscale(COLOR* dst, const COLOR* src, uint nclrs, COLOR clr) {
 };
 
 void clearSpriteTile(int index, int tx, int ty, int width) {
-    uint8_t tmp[8 * 8];
-    memset(tmp, 0, 64);
-
-    TLN_SpriteData d;
-    memcpy(d.name, "tile", 5);
-    d.w = 8;
-    d.h = 8;
-
-    d.x = 8 * (tx + index);
-    d.y = 8 * ty;
-
-    TLN_SetSpritesetData(spriteset, 127, &d, tmp, 8);
+    uint8_t* base = TLN_GetBitmapPtr(spriteBitmap, 0, 0);
+    memset(base + (index + ty * width + tx) * 64, 0, 64);
 };
 
 void clearTiles(int tileset, int index, int count) {
@@ -800,9 +793,10 @@ void rumble_set_state(int n) {};
 
 void onVBlank() {
     if (canDraw) {
-        canDraw = 0;
+        canDraw = false;
 
         scene->draw();
+        MatchmakingQueue::drawOverlay();
     }
 
     frameCounter++;
@@ -813,7 +807,7 @@ void onHBlank(int line) {
         return;
     }
 
-    ColorSplit c = ColorSplit(gradientTable[line]);
+    auto c = ColorSplit(gradientTable[line]);
     TLN_SetBGColor(c.r, c.g, c.b);
 }
 
@@ -828,7 +822,7 @@ s16 sinLut(int angle) {
     return (adj & 0xffff);
 }
 
-COLOR rgb8to5(u32* c) {
+COLOR rgb8to5(const u32* c) {
     int b = (*c >> (16 + 3)) & 0x1f;
     int g = (*c >> (8 + 3)) & 0x1f;
     int r = (*c >> (0 + 3)) & 0x1f;
@@ -836,10 +830,14 @@ COLOR rgb8to5(u32* c) {
     return r | (g << 5) | (b << 10);
 }
 
+u16 getPaletteColor(int palette, int index) {
+    return rgb8to5((u32*)TLN_GetPaletteData(palettes[palette], index));
+}
+
 void savePalette(COLOR* dst) {
-    for (int i = 0; i < 32; i++)
+    for (auto& palette : palettes)
         for (int j = 0; j < 16; j++)
-            *dst++ = rgb8to5((u32*)TLN_GetPaletteData(palettes[i], j));
+            *dst++ = rgb8to5((u32*)TLN_GetPaletteData(palette, j));
 }
 
 void color_fade_fast(int palette, int index, const COLOR* src, COLOR color,
@@ -923,11 +921,59 @@ void showFPS() {
     }
 }
 
+void showBattery() {
+#if defined(PC) || defined(ANDROID) || defined(PORTMASTER)
+    OBJ_ATTR* sprite = &obj_buffer[127];
+
+    if (savefile->settings.batteryDisplay == 0 || batteryPercentage == -1 ||
+        batteryPercentage == 100) {
+        sprite_hide(sprite);
+        return;
+    }
+
+    char buff[8];
+    snprintf(buff, 8, "%d%%", batteryPercentage);
+
+    u8* src = (u8*)sprite62tiles_bin;
+
+    if (charging) {
+        src = (u8*)sprite64tiles_bin;
+    } else if (batteryPercentage <= 15) {
+        src = (u8*)sprite63tiles_bin;
+    }
+
+    loadSpriteTiles(1022, src, 1, 1);
+
+    clearSpriteTiles(1020, 2, 1);
+    aprintsSprite(buff, 4, 2, 1020);
+
+    sprite_set_attr(sprite, ShapeWide, 1, 1020, 15, 0);
+    sprite_set_pos(sprite, 21 * 8 + 1, 154);
+    sprite_unhide(sprite, 0);
+#endif
+}
+
 void setSpriteMaskRegion(int shift) {
     const int top = offsety + 164 + shift;
-    const int bot = offsety + shift;
 
-    TLN_SetSpritesMaskRegion(top, bot);
+    TLN_SetSpritesMaskRegion(top, 0);
+}
+
+void setScreenOffset(int x, int y) {
+    offsetx = x;
+    offsety = y;
+
+    for (int i = 0; i < 4; i++) {
+        setLayerScroll(i, layerInfo[i].x, layerInfo[i].y);
+    }
+    TLN_SetSpritesMaskRegion(0, 0);
+}
+
+void setUpPresentException(std::string error) {
+    multiplayerLink->deactivate(true);
+    changeScene([error = std::move(error)]() mutable {
+        return new MultiplayerExceptionScene(std::move(error));
+    });
 }
 
 #endif

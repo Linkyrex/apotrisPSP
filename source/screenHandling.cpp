@@ -1,3 +1,4 @@
+#ifndef MULTIBOOT
 #include "sceneHandling.hpp"
 
 bool HandlingOptionScene::control() {
@@ -16,7 +17,7 @@ bool HandlingOptionScene::control() {
         // remove 'Handling' from path
         path.pop_back();
 
-        changeScene(new GameScene(), Transitions::FADE);
+        changeScene([](){ return new GameScene(); }, Transitions::FADE);
     }
 
     return false;
@@ -43,3 +44,4 @@ void HandlingOptionScene::deinit() {
     resetSmallText();
     OptionListScene::deinit();
 }
+#endif

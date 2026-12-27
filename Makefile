@@ -6,7 +6,9 @@ GAME_CPP = audio_files blockEngine bot descriptions flashSaves game gbp_logo \
 	interrupt liba_pc liba_psp psp_audio main menuSystem menus multiplayer \
 	multiplayerClasses music prng saving scene screenAudio screenControls \
 	screenCredits screenGraphics screenHandling screenLinks screenPlayOptions \
-	screenSkinEditor screenColorEditor screenTitle sprites tetromino text
+	screenSkinEditor screenColorEditor screenTitle sprites tetromino text \
+	matchmakingQueue rumblePatterns scenario screenException \
+	screenMultiplayerResults skinFile stb_impl
 GAME_C = detectEmulators qrcodegen xoshiro128plusplus
 
 # Tilengine's TMX/XML file loaders are compiled out for PSP (see the PSP
@@ -40,7 +42,7 @@ INCDIR = include build/psp-data subprojects/Tilengine/include \
 # rebuilds what includes it. Without this the tree silently keeps stale
 # objects: nothing else here declares a dependency on include/*.hpp.
 DEPFLAGS = -MMD -MP
-CFLAGS = -O2 -G0 -Wall -Wextra -DPSP -DTE -DNDEBUG $(DEPFLAGS)
+CFLAGS = -O2 -G0 -Wall -Wextra -DPSP -DTE -DNDEBUG -DNO_DIAGNOSE $(DEPFLAGS)
 CXXFLAGS = $(CFLAGS) -std=gnu++17
 ASFLAGS = $(CFLAGS)
 
@@ -53,7 +55,7 @@ LIBS = -lSDL2main -lSDL2 -lxmp-lite -lm -lstdc++ \
 LDFLAGS =
 
 EXTRA_TARGETS = EBOOT.PBP
-PSP_EBOOT_TITLE = Apotris PSP 4.1.0
+PSP_EBOOT_TITLE = Apotris PSP 4.2.0
 
 # XMB art, exported from the "apotris" page of the Art 4 Ports Figma file.
 # ICON0 is the 144x80 game-list thumbnail, PIC1 the 480x272 full-screen

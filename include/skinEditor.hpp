@@ -253,12 +253,13 @@ public:
 };
 
 class EditorScene : public Scene {
+    bool suspendsMatchmaking() const override { return true; }
     void draw();
     void update();
     bool control();
     void init();
     void deinit();
-    Scene* previousScene() { return NULL; };
+    std::function<Scene*()> previousScene() { return nullptr; };
 
     int currentColor = 2;
     int currentTool = 1;

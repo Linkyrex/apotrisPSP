@@ -8,7 +8,9 @@
 #ifdef GBA
 
 #include "liba_gba.h"
+#ifndef MULTIBOOT
 #include "maxmod.h"
+#endif
 #include "tonc.h"
 #include "util/random.h"
 #include "whisky.h"
@@ -21,6 +23,15 @@
 #include "liba_pc.h"
 #include "liba_sdl_audio.hpp"
 #include "liba_window.h"
+
+#define PLATFORM 1
+#endif
+
+#ifdef ANDROID
+
+#include "liba_android.h"
+#include "liba_pc.h"
+#include "liba_sdl_audio.hpp"
 
 #define PLATFORM 1
 #endif
@@ -68,7 +79,8 @@
 
 #endif
 
-#define MAX_REPLAY_SIZE 4096
+#define REPLAY_BUF_SIZE 16384
+#define REPLAY_MAX_MOVES 8192
 
 extern void onVBlank();
 
@@ -98,7 +110,7 @@ extern int spriteVOffset;
 
 extern void toggleBG(int layer, bool state);
 extern void toggleSprites(bool state);
-extern void clearSprites(int count);
+extern void clearSprites(int n);
 
 extern void buildBG(int layer, int cbb, int sbb, int size, int prio, int mos);
 
@@ -121,6 +133,7 @@ extern void loadSpriteTilesPartial(int index, const void* src, int tx, int ty,
                                    int lengthX, int lengthY, int rowLength);
 
 extern void setPaletteColor(int palette, int index, u16 color, int count);
+extern u16 getPaletteColor(int palette, int index);
 
 extern void sprite_set_id(OBJ_ATTR* sprite, int id);
 extern void sprite_hide(OBJ_ATTR* sprite);
@@ -168,9 +181,9 @@ extern void disableLayerWindow(int layer);
 
 extern void sleep();
 
-extern void sfx(int sound);
+extern void sfx(int n);
 
-extern void sfxRate(int sound, float rate);
+extern void sfxRate(int n, float rate);
 
 extern void stopDMA();
 extern void toggleHBlank(bool state);
@@ -183,12 +196,14 @@ extern void startSong(int song, bool loop);
 extern void stopSong();
 extern void pauseSong();
 extern void resumeSong();
+extern std::string getSongName(int song);
 
 extern void loadSavefile();
-#ifdef __APPLE__
-extern std::string initSavefileDir();
-#endif
 extern void saveSavefile();
+#ifdef __APPLE__
+extern const char* homeDir;
+extern std::string savefileDir();
+#endif
 
 extern s16 sinLut(int angle);
 
@@ -196,14 +211,18 @@ extern void savePalette(COLOR* dst);
 
 extern void mirrorPalettes(int index, int count);
 
-extern void toggleRendering(bool state);
+extern void toggleRendering(bool r);
 extern void initRumble();
-extern void rumbleStart(int length);
+extern void rumbleOutput(uint16_t strength);
 extern void rumbleStop();
 
 extern void quit();
 
 extern void deinitialize();
 extern void refreshWindowSize();
+extern void showBattery();
 
 extern float fps;
+
+extern int batteryPercentage;
+extern bool charging;

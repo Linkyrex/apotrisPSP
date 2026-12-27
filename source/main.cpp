@@ -1,3 +1,4 @@
+#include "sceneModes.hpp"
 #include <string>
 
 #include "blockEngine.hpp"
@@ -9,6 +10,7 @@
 
 #ifdef GBA
 #include "LinkUniversal.hpp"
+#include "sceneModes.hpp"
 #endif
 
 #include "achievementStructure.h"
@@ -20,6 +22,8 @@
 
 #include "rumble.h"
 #include <posprintf.h>
+#include <streambuf>
+#include <utility>
 
 #include "classic1tiles_bin.h"
 #include "classic_pal_bin.h"
@@ -28,13 +32,18 @@
 
 #include "defaultGradient_bin.h"
 
+#include "matchmakingQueue.hpp"
 #include "menu.h"
 #include "scene.hpp"
 
 #include "font1tiles_bin.h"
 #include "font2tiles_bin.h"
+#include "multiplayerClasses.h"
 
+#include "scenario.hpp"
 #include "sceneColorEditor.hpp"
+
+#include <cstdio>
 
 using namespace BlockEngine;
 
@@ -60,8 +69,6 @@ bool canDraw = false;
 
 int profileResults[10];
 
-void addToResults(int input, int index);
-
 Save* savefile = nullptr;
 
 u8* blockSprite;
@@ -74,9 +81,8 @@ int nextSeed = 0;
 bool multiplayer = false;
 bool playingBotGame = false;
 
+std::string updateAvailable;
 bool rumble_enabled = false;
-
-bool rumbleInitialized = false;
 
 Scene* scene = nullptr;
 
@@ -84,10 +90,16 @@ bool gradientEnabled = false;
 
 Options* previousGameOptions = nullptr;
 
+#ifndef MULTIBOOT
+#ifdef GBA
+bool gbpChecked = false;
+#endif
+
 #ifdef GBA
 __attribute((section(".ewram.status")))
 #endif
 StatusData status{};
+#endif
 
 #ifdef GBA
 u16 gradientTable[192 + 1];
@@ -115,7 +127,7 @@ void initialize() {
 
 #endif
 
-#if defined(PC) || defined(PORTMASTER)
+#if defined(PC) || defined(PORTMASTER) || defined(ANDROID)
     if (savefile->settings.shaders != 0) {
         shaderInit(savefile->settings.shaders);
     }
@@ -171,29 +183,70 @@ void initialize() {
     checkSongs();
 }
 
-int main(void) {
+int main(int argc, char* argv[]) {
+    std::string scenarioPath;
+#ifdef PC
+    for (int i = 1; i < argc; i++) {
+        if (std::string(argv[i]) == "--scenario") {
+            if (i + 1 == argc) {
+                std::fprintf(stderr, "--scenario requires a file path\n");
+                return 2;
+            }
+            scenarioPath = argv[++i];
+        }
+    }
+#endif
+
     platformInit();
 
     loadSave();
+#ifdef PC
+    if (!scenarioPath.empty()) {
+        if (!scenarioLoad(scenarioPath))
+            return 1;
+        scenarioRestoreSave();
+    }
+#endif
     randSetSeed(savefile->seed);
 
     initialize();
 
-    changeScene(new TitleScene());
+#ifndef MULTIBOOT
+    changeScene([]() { return new TitleScene(); });
+#else
+    changeScene([]() { return new MultBattleScene(); });
+#endif
 
     // start screen animation
     while (closed()) {
+#ifdef PC
+        if (scenarioConsumeRestartRequest())
+            scenarioRestart();
+#endif
+        checkSceneSwitch();
         vsync();
-        scene->update();
+        // This is here to be thread safe on PC
+        if (!exceptionReason.empty()) {
+            const std::string localReason = exceptionReason;
+            exceptionReason = "";
+#if defined(TE) || defined(N3DS)
+            setUpPresentException(localReason);
+#endif
+        } else {
+            MatchmakingQueue::update();
+            if (!MatchmakingQueue::blocksSceneUpdate())
+                scene->update();
+        }
         sampleEntropy();
     }
 
     deinitialize();
+    return 0;
 }
 
 #ifdef PC
 int WinMain(void) {
-    main();
+    main(0, NULL);
     return 0;
 }
 #endif
@@ -211,7 +264,7 @@ std::string timeToString(int frames, bool small) {
     else
         posprintf(res, "%02d:%02d", minutes, seconds);
 
-    std::string result = "";
+    std::string result;
 
     result = res;
 
@@ -238,7 +291,7 @@ void reset() {
     floatingList.clear();
     placeEffectList.clear();
 
-    rumbleStop();
+    rumblePatternStop();
 
     resetZonePalette();
 
@@ -274,9 +327,12 @@ void reset() {
 #endif
 }
 
-std::string nameInput(int place) {
+std::string nameInput(int place, bool* cancelled) {
 
-    std::string result = savefile->latestName;
+    if (cancelled != nullptr)
+        *cancelled = false;
+
+    std::string result = place == -1 ? "         " : savefile->latestName;
     int cursor = 0;
 
     for (int i = 0; i < (int)result.size(); i++) {
@@ -308,6 +364,17 @@ std::string nameInput(int place) {
 
     showSprites(128);
 
+#if defined(N3DS) || defined(ANDROID)
+    resetSmallText();
+    setSmallTextArea(220, 0, 17, 30, 20);
+    clearText();
+#endif
+
+#if defined(N3DS)
+    // Show keyboard immediately if name is empty
+    bool requestKeyboard = (result.find_last_not_of(' ') == std::string::npos);
+#endif
+
     if (place == 0 && game->gameMode != BATTLE &&
         (game->won || game->gameMode == MARATHON || game->gameMode >= BLITZ))
         aprint("New Record", 10, 5);
@@ -316,20 +383,33 @@ std::string nameInput(int place) {
 
     MenuKeys k = savefile->settings.menuKeys;
 
-#if defined(N3DS)
-    resetSmallText();
-    setSmallTextArea(220, 0, 17, 30, 20);
-
-    // Show keyboard immediately if name is empty
-    bool requestKeyboard = (result.find_last_not_of(' ') == std::string::npos);
-#endif
-
     while (closed()) {
         vsync();
+
+        if (place == -1) {
+            aprint("Pick a unique room", 6, 5);
+            aprint("to join/create", 7, 6);
+        }
+
+        if (place == -1) {
+            aprint("Room pass: ", 11, nameHeight - 2);
+        } else {
+            aprint("Name: ", 11, nameHeight - 2);
+        }
 
         aprint("DONE", 14, 16);
 
         key_poll();
+
+        // With a room code, cancel keeps its normal backspace behavior. Only
+        // leave the room-entry menu when there is nothing left to delete.
+        if (place == -1 && key_hit(k.cancel) &&
+            result.find_first_not_of(' ') == std::string::npos) {
+            if (cancelled != nullptr)
+                *cancelled = true;
+            sfx(SFX_MENUCANCEL);
+            break;
+        }
 
         aprintClearArea(13, nameHeight, 10, 1);
         aprint(result, 13, nameHeight);
@@ -358,9 +438,114 @@ std::string nameInput(int place) {
 #endif
 
         if (!onDone) {
+#if defined(ANDROID)
+            {
+                clearSmallText();
+                std::string s = "Press " + getStringFromKey(k.special3) +
+                                " to use on-screen keyboard";
+                aprints(s, (30 * 8 - 4 * s.size()) / 2, 8, 2);
+            }
+
+            if (key_hit(k.special3))
+                startTextInput();
+
+            for (unsigned char character : consumeTextInput()) {
+                if (character == '\n' || character == '\r') {
+                    onDone = true;
+                    stopTextInput();
+                    sfx(SFX_MENUCONFIRM);
+                    break;
+                }
+
+                if (character == '\b') {
+                    if (cursor > 0 && (cursor < 7 || result[cursor] == ' ')) {
+                        result[--cursor] = ' ';
+                        sfx(SFX_MENUMOVE);
+                    } else if (result[cursor] != ' ') {
+                        result[cursor] = ' ';
+                        sfx(SFX_MENUMOVE);
+                    }
+                    continue;
+                }
+
+                if (character >= 'a' && character <= 'z')
+                    character -= 'a' - 'A';
+
+                if (character == ' ' ||
+                    (character >= 'A' && character <= 'Z')) {
+                    result[cursor] = character;
+                    if (cursor < 7)
+                        cursor++;
+                    sfx(SFX_MENUMOVE);
+                }
+            }
+
+            if (lastInputType == InputType::CONTROLLER ||
+                lastInputType == InputType::TOUCH) {
+                char curr = result.at(cursor);
+
+                if (key_hit(k.confirm) || key_hit(k.right)) {
+                    stopTextInput();
+                    cursor++;
+                    if (cursor > 7) {
+                        onDone = true;
+                        cursor = 7;
+                        sfx(SFX_MENUCONFIRM);
+                    } else {
+                        sfx(SFX_MENUMOVE);
+                    }
+                }
+
+                if (key_hit(k.cancel)) {
+                    stopTextInput();
+                    result[cursor] = ' ';
+                    if (cursor > 0)
+                        cursor--;
+                    sfx(SFX_MENUCANCEL);
+                }
+
+                if (key_hit(k.left)) {
+                    stopTextInput();
+                    if (cursor > 0)
+                        cursor--;
+                    sfx(SFX_MENUMOVE);
+                }
+
+                if (key_hit(k.up)) {
+                    stopTextInput();
+                    if (curr == 'A')
+                        result[cursor] = ' ';
+                    else if (curr == ' ')
+                        result[cursor] = 'Z';
+                    else if (curr > 'A')
+                        result[cursor] = curr - 1;
+                    sfx(SFX_MENUMOVE);
+                } else if (key_hit(k.down)) {
+                    stopTextInput();
+                    if (curr == 'Z')
+                        result[cursor] = ' ';
+                    else if (curr == ' ')
+                        result[cursor] = 'A';
+                    else if (curr < 'Z')
+                        result[cursor] = curr + 1;
+                    sfx(SFX_MENUMOVE);
+                }
+            }
+
+            if (timer++ > 19)
+                timer = 0;
+            if (timer < 10)
+                aprint("_", 13 + cursor, nameHeight);
+
+            if (!onDone && (key_hit(SDLK_RETURN) || key_hit(SDLK_ESCAPE))) {
+                onDone = true;
+                stopTextInput();
+                sfx(SFX_MENUCONFIRM);
+            }
+#else
             char curr = result.at(cursor);
 
-#if defined(PC)
+#if defined(PC) || defined(WEB)
             if (lastInputType == InputType::KEYBOARD)
                 goto keyboard;
 #endif
@@ -500,24 +685,41 @@ std::string nameInput(int place) {
 
 #endif
         end:
+#endif
 
             if (key_hit(k.pause)) {
                 onDone = true;
+#if defined(ANDROID)
+                stopTextInput();
+#endif
                 sfx(SFX_MENUCONFIRM);
             }
         } else {
             if (key_hit(k.confirm) || key_hit(k.pause)) {
-                sfx(SFX_MENUCONFIRM);
-                break;
+                if (place == -1 &&
+                    result.find_first_not_of(' ') == std::string::npos) {
+                    // Do not pass an all-space room ID to the WebSocket URL.
+                    // The signaling server requires a non-empty room/action.
+                    onDone = false;
+                    sfx(SFX_MENUCANCEL);
+                } else {
+                    sfx(SFX_MENUCONFIRM);
+                    break;
+                }
             }
 
             if (key_hit(k.cancel)) {
                 onDone = false;
+#if defined(ANDROID)
+                startTextInput();
+#endif
                 sfx(SFX_MENUCANCEL);
             }
         }
-        updateFluid();
-        drawGrid();
+        if (place != -1) {
+            updateFluid();
+            drawGrid();
+        }
 
         if (onDone) {
             const int offset = (sinLut(cursorFloat) * 2) >> 12;
@@ -551,19 +753,18 @@ std::string nameInput(int place) {
 
     clearText();
 
-#if defined(N3DS)
+#if defined(ANDROID)
+    stopTextInput();
+#endif
+
+#if defined(N3DS) || defined(ANDROID)
     resetSmallText();
     aprintClearArea(0, 17, 30 + 1, 20);
+    setSmallTextArea(260, 1 + (savefile->settings.aspectRatio != 0), 1, 10, 20);
 #endif
 
     if (result.size() >= 8)
         result = result.substr(0, 8);
-
-    for (int i = 0; i < 8; i++)
-        savefile->latestName[i] = ' ';
-
-    for (int i = 0; i < result.size(); i++)
-        savefile->latestName[i] = result.at(i);
 
     return result;
 }
@@ -675,7 +876,7 @@ void setSkin(int rotation) {
     loadTiles(0, 1, blockSprite, 1);
     loadTiles(2, 97, blockSprite, 1);
 
-    int* board;
+    uint16_t* board;
     for (int i = 0; i < 7; i++) {
         int n;
         if (game == nullptr)
@@ -739,6 +940,8 @@ void setLightMode() {
     if (savefile->settings.lightMode) {
         setPaletteColor(0, 0, 0x5ad6, 1); // background gray
         setPaletteColor(8, 4, 0x0421, 1); // progressbar
+        setPaletteColor(8, 5, 0x001f, 1);
+        setPaletteColor(16 + 8, 5, 0x001f, 1);
         setPaletteColor(0, 8, 0x5ad6, 1);
 
         setPaletteColor(16 + 8, 6, 0x6739, 1); // frame background
@@ -749,6 +952,8 @@ void setLightMode() {
     } else {
         setPaletteColor(0, 0, 0x0000, 1); // background gray
         setPaletteColor(8, 4, 0x7fff, 1); // progressbar
+        setPaletteColor(8, 5, 0x001f, 1);
+        setPaletteColor(16 + 8, 5, 0x001f, 1);
         setPaletteColor(0, 8, 0x0c63, 1);
 
         setPaletteColor(16 + 8, 6, 0x0c63, 1); // frame background
@@ -890,8 +1095,19 @@ void setPalette() {
         setPaletteColor(16 + i, 15, RGB15(0, 31, 0), 1);
     }
 
-    setPaletteColor(30, 14, RGB15(25, 27, 28), 1);
+    setPaletteColor(30, 14,
+                    getPaletteColor(8, 2 + savefile->settings.lightMode), 1);
     setPaletteColor(31, 14, RGB15(31, 5, 5), 1);
+
+#if !defined(GBA) && !defined(MULTIBOOT)
+    for (int i = 0; i < 7; i++) {
+        setPaletteColor(
+            16 + 12, 6 + i,
+            getPaletteColor(16 + i, 3 - savefile->settings.lightMode * 2), 1);
+    }
+    setPaletteColor(16 + 12, 13, getPaletteColor(16 + 7, 3), 1);
+    setPaletteColor(16 + 12, 14, RGB15(27, 29, 31), 1);
+#endif
 }
 
 int getClassicPalette() {
@@ -920,12 +1136,12 @@ void buildMini(TILE* customSkin) {
     int rs = SRS;
     if (game != nullptr) {
         add = (game->rotationSystem == NRS || game->rotationSystem == ARS ||
-               game->rotationSystem == BARS);
+               game->rotationSystem == BARS || game->rotationSystem == SDRS);
         rs = game->rotationSystem;
     }
 
     for (int i = 0; i < 7; i++) {
-        int* p = getShape(i, 0, rs);
+        uint16_t* p = getShape(i, 0, rs);
         int tileStart = 9 * 16 + i * 8;
 
         for (int y = 0; y < 2; y++) {
@@ -959,6 +1175,7 @@ Tuning getTuning(Save* save) {
         t.ihs = save->settings.ihs,
         t.irs = save->settings.irs,
         t.initialType = save->settings.initialType,
+        t.sonicDrop = save->settings.sonicDrop,
     };
 
     return t;
@@ -1070,6 +1287,7 @@ void startGame(BlockEngine::Options options, int seed) {
 
     *previousGameOptions = options;
 
+#ifndef MULTIBOOT
     if (!replaying && enableBot) {
         log("starting bot!");
 
@@ -1078,13 +1296,23 @@ void startGame(BlockEngine::Options options, int seed) {
     } else if (options.mode == BATTLE && !multiplayer) {
         startBotGame(seed);
     }
+#endif
 
     if (options.mode == BlockEngine::ZEN) {
-        game->score = savefile->boards.zen;
+        if (game->subMode == 2) {
+            game->score = savefile->boards.zenTower;
+            game->towerScrollCount = savefile->boards.zenTower;
+        } else if (game->subMode == 1) {
+            game->score = savefile->boards.zenZone;
+        } else {
+            game->score = savefile->boards.zen;
+        }
     }
 
+#ifndef MULTIBOOT
     status.startGame();
     status.Options = previousGameOptions;
+#endif
 }
 
 void startGame(int seed) {
@@ -1101,13 +1329,13 @@ void startGame() {
     startGame(*previousGameOptions, (int)randNext());
 }
 
+#ifndef MULTIBOOT
 void startBotGame(int seed) {
-    startMultiplayerGame(seed);
     multiplayer = false;
 
     delete botGame;
 
-    botGame = new Game(BATTLE, seed & 0x1fff, false);
+    botGame = new Game(BATTLE, seed & (SEND_SEED - 1), false);
     botGame->setOptions(*previousGameOptions);
     botGame->setGoal(100);
     botGame->setLevel(1);
@@ -1121,6 +1349,7 @@ void startBotGame(int seed) {
     status.startGame();
     status.Options = previousGameOptions;
 }
+#endif
 
 void setPawnPalette(int dest, int n, int blend, bool flip) {
     dest += 16;
@@ -1219,15 +1448,12 @@ std::string getStringFromKey(int key) {
 
         u32 k = key;
 
-        int counter = 0;
-        do {
-            if (k & (1 << counter)) {
-                result += keyToString[1 << counter] + " ";
-                k &= ~(1 << counter);
+        for (int i = 31; i >= 0; --i) {
+            if (k & (1 << i)) {
+                result += keyToString[1 << i] + " ";
+                k &= ~(1 << i);
             }
-
-            counter++;
-        } while (k != 0);
+        }
 
         // remove trailing space
         result.pop_back();
@@ -1243,7 +1469,7 @@ std::string getStringFromKey(int key) {
 
     return keyToString[key];
 
-#elif defined(WEB) || defined(PC)
+#elif defined(WEB) || defined(PC) || defined(ANDROID)
 
     return stringFromKey(key);
 
@@ -1265,8 +1491,8 @@ void genWidths() {
 
         int found = 0;
         for (int x = 7; x >= 0; x--) {
-            for (int y = 0; y < 8; y++) {
-                if ((t->data[y] >> (4 * x)) & 0xf) {
+            for (unsigned int y : t->data) {
+                if ((y >> (4 * x)) & 0xf) {
                     output[i][1] = x;
                     found = 1;
                 }
@@ -1284,8 +1510,8 @@ void genWidths() {
 
         int found = 0;
         for (int x = 0; x < 8; x++) {
-            for (int y = 0; y < 8; y++) {
-                if ((t->data[y] >> (4 * x)) & 0xf) {
+            for (unsigned int y : t->data) {
+                if ((y >> (4 * x)) & 0xf) {
                     output[i][0] = x;
                     found = 1;
                 }
@@ -1311,6 +1537,7 @@ void genWidths() {
         }
     }
 }
+
 COLOR hsv2rgb(HSV_COLOR hsv) {
     return hsv2rgb(hsv.hue, hsv.saturation, hsv.value);
 }

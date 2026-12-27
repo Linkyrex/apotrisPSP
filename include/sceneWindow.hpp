@@ -1,12 +1,19 @@
 #pragma once
 
+#ifndef MULTIBOOT
 #include "scene.hpp"
 
-#if defined(PC) || defined(PORTMASTER)
+#if defined(PC) || defined(PORTMASTER) || defined(ANDROID)
 #include "liba_pc.h"
 #include "shader.h"
+#include <cmath>
 #include <sstream>
 #include <string>
+#endif
+
+#ifdef ANDROID
+extern int screenWidth;
+extern int screenHeight;
 #endif
 
 #ifdef N3DS
@@ -110,7 +117,8 @@ public:
                 (savefile->settings.zoom / 10) * 10; // round to 10s
         }
 
-#if defined(PC) || defined(WEB) || defined(PORTMASTER) || defined(SWITCH)
+#if defined(PC) || defined(WEB) || defined(PORTMASTER) || defined(SWITCH) ||   \
+    defined(ANDROID)
         refreshWindowSize();
 #endif
     }
@@ -124,6 +132,14 @@ public:
 };
 
 class ScaleElement : public Element {
+    int* getActiveZoom() {
+#ifdef ANDROID
+        if (screenWidth <= screenHeight)
+            return &savefile->settings.zoomPortrait;
+#endif
+        return &savefile->settings.zoom;
+    }
+
 public:
     const int min = -1;
     const int max = 90;
@@ -131,57 +147,104 @@ public:
 
     std::string getCursor(std::string text) override {
         std::string result;
+        int activeZoom = *getActiveZoom();
 
-        if (savefile->settings.zoom > min)
+        if (activeZoom > min)
             result += "<";
         else
             result += " ";
 
         result += text;
 
-        if (savefile->settings.zoom < max)
+        if (activeZoom < max)
             result += ">";
 
         return result;
     }
 
     void action(int dir) override {
-        int add = 1 + 9 * (savefile->settings.integerScale &&
-                           savefile->settings.zoom > -1);
+#if defined(PC) || defined(WEB) || defined(PORTMASTER) || defined(SWITCH) ||   \
+    defined(ANDROID)
+        int* activeZoomPtr = getActiveZoom();
+        int activeZoom = *activeZoomPtr;
+        int add = 1 + 9 * (savefile->settings.integerScale && activeZoom > -1);
         if (dir > 0) {
-            if (savefile->settings.zoom < max) {
-                savefile->settings.zoom += add;
+            if (activeZoom > min) {
+                // Already in manual mode: normal increment
+                if (activeZoom < max) {
+                    *activeZoomPtr += add;
 
-                if (savefile->settings.zoom > max)
-                    savefile->settings.zoom = max;
+                    if (*activeZoomPtr > max)
+                        *activeZoomPtr = max;
 
+                    sfx(SFX_MENUMOVE);
+                }
+            } else {
+                // Transition from AUTO to manual: start at current auto scale
+                int newZoom = (int)std::round((windowScale - 1.0f) * 10.0f);
+                if (newZoom < 0)
+                    newZoom = 0;
+                if (newZoom > max)
+                    newZoom = max;
+                if (savefile->settings.integerScale) {
+                    // Snap to nearest multiple of 10 for integer scale
+                    newZoom = ((newZoom + 5) / 10) * 10;
+                    if (newZoom > max)
+                        newZoom = max;
+                }
+                *activeZoomPtr = newZoom;
                 sfx(SFX_MENUMOVE);
             }
         } else {
-            if (savefile->settings.zoom > min) {
-                savefile->settings.zoom -= add;
+            if (activeZoom > min) {
+                *activeZoomPtr -= add;
 
-                if (savefile->settings.zoom < min)
-                    savefile->settings.zoom = min;
+                if (*activeZoomPtr < min)
+                    *activeZoomPtr = min;
 
                 sfx(SFX_MENUMOVE);
             }
         }
 
-#if defined(PC) || defined(WEB) || defined(PORTMASTER) || defined(SWITCH)
         refreshWindowSize();
 #endif
     }
 
     std::string getCurrentOption() override {
-        if (savefile->settings.zoom > -1) {
-            return "x" + std::to_string((savefile->settings.zoom / 10) + 1) +
-                   "." + std::to_string(savefile->settings.zoom % 10);
+        int activeZoom = *getActiveZoom();
+        if (activeZoom > -1) {
+            return "x" + std::to_string((activeZoom / 10) + 1) + "." +
+                   std::to_string(activeZoom % 10);
         } else {
             return "AUTO";
         }
     }
 };
+
+#ifdef ANDROID
+class PortraitOffsetElement : public Element {
+public:
+    std::string getLabel() override { return "Portrait Offset"; }
+
+    std::string getCursor(std::string text) override {
+        return "[" + text + "]";
+    }
+
+    bool action() override {
+        savefile->settings.portraitOffset = !savefile->settings.portraitOffset;
+        sfx(SFX_MENUCONFIRM);
+        refreshWindowSize();
+        return false;
+    }
+
+    std::string getCurrentOption() override {
+        if (savefile->settings.portraitOffset)
+            return "ON";
+        else
+            return "OFF";
+    }
+};
+#endif
 
 #endif /* N3DS */
 
@@ -235,7 +298,7 @@ public:
 };
 #endif
 
-#if defined(PC) || defined(PORTMASTER)
+#if defined(PC) || defined(PORTMASTER) || defined(ANDROID)
 class ShaderElement : public Element {
 public:
     const std::vector<std::string> shaders = findShaders();
@@ -341,6 +404,7 @@ private:
 
 class WindowOptionScene : public OptionListScene {
 public:
+    bool suspendsMatchmaking() const override { return true; }
     std::string name() { return "Video"; };
     std::list<Element*> getElementList() {
         std::list<Element*> list;
@@ -363,10 +427,15 @@ public:
         // windowed backends, and refreshWindowSize() is a no-op there.
         list.push_back(new IntegerScaleElement());
         list.push_back(new ScaleElement());
+#ifdef ANDROID
+        if (screenWidth <= screenHeight) {
+            list.push_back(new PortraitOffsetElement());
+        }
+#endif
 #endif
         list.push_back(new FPSElement());
 
-#if defined(PC) || defined(PORTMASTER)
+#if defined(PC) || defined(PORTMASTER) || defined(ANDROID)
         list.push_back(new ShaderElement());
 #endif
 
@@ -391,5 +460,39 @@ public:
     }
 #endif
 
-    Scene* previousScene() { return new SettingsScene(); };
+#ifdef ANDROID
+private:
+    int lastOrientation;
+
+public:
+    void init() override {
+        OptionListScene::init();
+        lastOrientation = (screenWidth <= screenHeight) ? 1 : 0;
+    }
+
+    void update() override {
+        int currentOrientation = (screenWidth <= screenHeight) ? 1 : 0;
+        if (currentOrientation != lastOrientation) {
+            lastOrientation = currentOrientation;
+
+            for (auto e : elementList)
+                delete e;
+            elementList.clear();
+
+            elementList = getElementList();
+            options = (int)elementList.size();
+
+            if (selection >= options)
+                selection = options - 1;
+
+            refreshText = true;
+            refreshOption = true;
+        }
+
+        OptionListScene::update();
+    }
+#endif
+
+    std::function<Scene*()> previousScene() { return []{ return new SettingsScene(); }; };
 };
+#endif

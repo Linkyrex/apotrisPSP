@@ -1,3 +1,4 @@
+#ifndef MULTIBOOT
 #include "sceneControls.hpp"
 
 bool ControlOptionScene::control() {
@@ -18,3 +19,24 @@ bool ControlOptionScene::control() {
 
     return false;
 }
+
+bool RumbleMenuElement::action() {
+    sfx(SFX_MENUCONFIRM);
+    changeScene([](){ return new RumbleOptionScene(); }, Transitions::FADE);
+
+    return true;
+}
+
+bool AdvancedRumbleMenuElement::action() {
+    sfx(SFX_MENUCONFIRM);
+    if (path.size())
+        path.pop_back();
+
+#ifdef GBA
+    changeScene([](){ return new AdvancedRumbleOptionScene(); }, Transitions::FADE);
+#endif
+
+    return true;
+}
+
+#endif

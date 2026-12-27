@@ -1,20 +1,123 @@
 #include "logging.h"
+#include "matchmakingQueue.hpp"
+#include "multiplayerClasses.h"
+#include "rumblePatterns.hpp"
 #include "scene.hpp"
 #include "sceneModes.hpp"
 #include "sprites.h"
 #ifdef GBA
-#include "LinkCableMultiboot.hpp"
 #include "detectEmulators.h"
-#include "sendMultiboot.h"
-
+#ifndef MULTIBOOT
+// #include "sendMultiboot.h"
+#endif
+#else
+#include "LinkWebRTC.hpp"
 #endif
 #include "prng.h"
+#if defined(PC) || defined(ANDROID) || defined(PORTMASTER)
+#include <atomic>
+#include <cpr/cpr.h>
+#include <nlohmann/json.hpp>
+#endif
 #include <cstring>
+#include <utility>
 
-static int lastPlayerCount = -1;
-static bool sentReady = false;
-#define PLAYER_READY 2
-#define GAME_START 3
+#if defined(PC) || defined(ANDROID) || defined(PORTMASTER)
+static constexpr int ONLINE_PLAYER_COUNT_REFRESH_FRAMES = 60 * 20;
+static std::atomic<int> onlinePlayerCount{-1};
+static std::atomic<unsigned int> onlinePlayerCountRequest{0};
+
+#ifdef ANDROID
+static const std::string& androidCaCertificatePath() {
+    static const std::string path = []() {
+        const char* internalPath = SDL_AndroidGetInternalStoragePath();
+        if (!internalPath)
+            return std::string{};
+
+        const std::string destPath = std::string(internalPath) + "/cacert.pem";
+        SDL_RWops* src = SDL_RWFromFile("assets/ssl/cacert.pem", "rb");
+        if (!src)
+            return std::string{};
+
+        SDL_RWops* dst = SDL_RWFromFile(destPath.c_str(), "wb");
+        if (!dst) {
+            SDL_RWclose(src);
+            return std::string{};
+        }
+
+        char buffer[4096];
+        while (const size_t bytesRead =
+                   SDL_RWread(src, buffer, 1, sizeof(buffer)))
+            SDL_RWwrite(dst, buffer, 1, bytesRead);
+
+        SDL_RWclose(dst);
+        SDL_RWclose(src);
+        return destPath;
+    }();
+    return path;
+}
+#endif
+
+static void fetchOnlinePlayerCount() {
+    onlinePlayerCount.store(-1);
+    const unsigned int request = ++onlinePlayerCountRequest;
+    const auto callback = [request](cpr::Response response) {
+        if (response.status_code != 200)
+            return;
+
+        try {
+            const auto body = nlohmann::json::parse(response.text);
+            if (onlinePlayerCountRequest.load() == request &&
+                body.contains("total") && body["total"].is_number_integer())
+                onlinePlayerCount.store(body["total"].get<int>());
+        } catch (const nlohmann::json::exception&) {
+        }
+    };
+
+#ifdef ANDROID
+    const std::string& caCertificatePath = androidCaCertificatePath();
+    if (!caCertificatePath.empty()) {
+        cpr::GetCallback(
+            callback, cpr::Url{"https://api.apotris.com/v1/online-players"},
+            cpr::Ssl(cpr::ssl::CaInfo{cpr::fs::path{caCertificatePath}}));
+        return;
+    }
+#endif
+
+    cpr::GetCallback(callback,
+                     cpr::Url{"https://api.apotris.com/v1/online-players"});
+}
+
+static void drawMatchMakingText(int totalPlayers = -1) {
+    clearText();
+    // clearText restores a previously configured text area; this scene owns
+    // layer 29, so remove it before rebuilding the matchmaking text.
+    clearTilemap(29);
+
+    const std::string str1 = "Who would you like";
+    const std::string str2 = "to play with?";
+    naprint(str1, (240 - getVariableWidth(str1)) / 2, 56);
+    naprint(str2, (240 - getVariableWidth(str2)) / 2, 66);
+
+    if (totalPlayers >= 0) {
+        const std::string playersOnline =
+            std::to_string(totalPlayers) + " PLAYERS ONLINE";
+        const int rightEdge =
+            (savefile->settings.aspectRatio == 0) ? 236 : 236 - 13;
+        naprintColor(playersOnline, rightEdge - getVariableWidth(playersOnline),
+                     144, 14);
+    }
+}
+#endif
+
+bool lostConnection = true;
+
+#if defined(GBA) && !defined(MULTIBOOT) && false
+LinkWirelessMultiboot::Async* linkWirelessMultibootAsync =
+    new LinkWirelessMultiboot::Async("Apotris");
+LinkCableMultiboot::Async* linkCableMultibootAsync =
+    new LinkCableMultiboot::Async();
+#endif
 
 void PlayOptionScene::init() {
     loadSpriteTiles(620, &sprite49tiles_bin, 1, 1);
@@ -50,7 +153,7 @@ bool PlayOptionScene::control() {
             previousElement = name();
             previousSelection = selection;
 
-            if (path.size())
+            if (!path.empty())
                 path.pop_back();
 
             changeScene(previousScene(), Transitions::FADE);
@@ -94,15 +197,32 @@ bool PlayOptionScene::control() {
 
         bool sound = true;
 
-        if (onScore && !elementList.empty()) {
+        if ((onScore || onStart) && !elementList.empty()) {
             onScore = false;
             onStart = false;
             refreshText = true;
-        } else if (onStart && !elementList.empty()) {
-            onStart = false;
-        } else {
-            if (selection > 0)
+
+            selection = options;
+            auto it = elementList.end();
+            do {
                 selection--;
+                it--;
+            } while (it != elementList.begin() && !(*it)->isSelectable());
+
+        } else {
+            if (selection > 0) {
+                auto it = elementList.begin();
+                std::advance(it, selection);
+
+                do {
+                    if (selection > 0) {
+                        selection--;
+                        it--;
+                    } else {
+                        break;
+                    }
+                } while (!(*it)->isSelectable());
+            }
 
             if (elementList.empty())
                 sound = false;
@@ -126,13 +246,25 @@ bool PlayOptionScene::control() {
         if (!onScore) {
             movingDirection = 1;
 
-            if (selection == options - 1) {
+            auto it = elementList.begin();
+            std::advance(it, selection);
+
+            bool found = false;
+            while (selection < options - 1) {
+                selection++;
+                it++;
+                if ((*it)->isSelectable()) {
+                    found = true;
+                    break;
+                }
+            }
+
+            if (!found) {
                 if (getBoard(subMode, goal) != nullptr)
                     movingScore = true;
                 else
                     onStart = true;
-            } else
-                selection++;
+            }
 
             if (selection == 0)
                 listStart = 0;
@@ -238,6 +370,7 @@ void PlayOptionScene::start() {
     int goal = 0;
     int bTypeHeight = 0;
 
+#ifndef MULTIBOOT
     for (auto const& element : elementList) {
         std::string s = element->getLabel();
         int value = element->getValue();
@@ -260,6 +393,7 @@ void PlayOptionScene::start() {
                 botSleepDuration = getDelayForBotDifficulty(value);
                 botStepMax = 10;
                 mode = value;
+                goal = 250;
             } else {
                 goal = value;
                 mode = element->value;
@@ -269,13 +403,14 @@ void PlayOptionScene::start() {
             mode = element->value;
         }
     }
+#endif
 
     BlockEngine::Options newOptions;
 
     newOptions.mode = getMode();
 
     if (newOptions.mode == BlockEngine::BLITZ)
-        goal = 2 * 3600;
+        goal = 2 * FRAMES_PER_MIN;
 
     if (newOptions.mode == BlockEngine::CLASSIC) {
         newOptions.rotationSystem = BlockEngine::NRS;
@@ -340,6 +475,22 @@ void PlayOptionScene::draw() {
     }
 
     EntryBoard* board = getBoard(subMode, goal);
+    const bool deathBoard = getMode() == BlockEngine::DEATH;
+    const int deathTextStartX = 13 * 8;
+
+    if (deathBoard && onScore && board != nullptr) {
+        if (!deathRecordTextActive) {
+            resetSmallText();
+            clearText();
+            setSmallTextArea(110, deathTextStartX / 8, 0, 18, 19);
+            deathRecordTextActive = true;
+        }
+        clearSmallText();
+    } else if (deathRecordTextActive) {
+        resetSmallText();
+        clearTilemap(29);
+        deathRecordTextActive = false;
+    }
 
     if (!onScore) {
         int i = 0;       // drawing index, starts at listStart
@@ -359,7 +510,7 @@ void PlayOptionScene::draw() {
             const int index = (i + listStart) % (elementMax + 2);
 
             if (refreshOption || refreshText) {
-                if (counter == selection)
+                if (counter == selection && option->isSelectable())
                     wordSprites[index]->setText(
                         option->getCursor(opt)); // draw option with text cursor
                 else
@@ -373,18 +524,16 @@ void PlayOptionScene::draw() {
             const int x = (endX) * 8 - getVariableWidth(opt);
             const int y = startY + 8 * (space + 1) * i + verticalOffset;
 
+            const int selected =
+                (counter != selection || !option->isSelectable()) +
+                (i == elementMax + 1 || (listStart && i == 0));
+
             wordSprites[index]->setPriority(0);
-            wordSprites[index]->show(
-                x, y,
-                15 - (counter != selection) -
-                    (i == elementMax + 1 || (listStart && i == 0)));
+            wordSprites[index]->show(x, y, 15 - selected);
 
-            labels[index]->show(
-                startX, y,
-                15 - ((counter != selection) +
-                      (i == elementMax + 1 || (listStart && i == 0))));
+            labels[index]->show(startX, y, 15 - selected);
 
-            if (counter == selection) { // draw sprite cursor
+            if (counter == selection && !onStart) { // draw sprite cursor
                 currentOption = opt;
                 currentElement = option->getLabel();
                 for (int i = 0; i < 2; i++) {
@@ -414,26 +563,23 @@ void PlayOptionScene::draw() {
         for (int i = elementMax + 2; i < 9; i++)
             wordSprites[i]->hide();
 
-        for (int i = 0; i < 5; i++)
-            sprite_hide(proSprites[i]);
+        for (auto& proSprite : proSprites)
+            sprite_hide(proSprite);
     } else {
         if (board != nullptr) {
             for (int i = 0; i < 5; i++) {
                 const int y = startY + 8 * (1) * i + verticalOffset;
 
                 char buff[12];
-                posprintf(buff, "%d. %s", i + 1, board->entries[i].name);
+                posprintf(buff, "%d. %.8s", i + 1, board->entries[i].name);
 
                 labels[i]->setText(buff);
-                labels[i]->show(startX, y, 15);
+                labels[i]->show(startX - (deathBoard ? 4 : 0), y, 15);
 
                 std::string str = "";
-                if (getIfGrade() && board->entries[i].value > 0) {
-                    if (name() == "Master") {
-                        str += GameInfo::masterGrades[board->entries[i].grade];
-                    } else if (name() == "Death") {
-                        str += GameInfo::deathGrades[board->entries[i].grade];
-                    }
+                if (getIfGrade() && !deathBoard &&
+                    board->entries[i].value > 0) {
+                    str += GameInfo::masterGrades[board->entries[i].grade];
                     str += " ";
                 }
 
@@ -442,15 +588,31 @@ void PlayOptionScene::draw() {
                 } else
                     str += timeToString(board->entries[i].value, false);
 
-                const int x = (endX) * 8 - getVariableWidth(str);
+                const int rightEdge = endX * 8 + (deathBoard ? 8 : 0);
+                const int x = rightEdge - getVariableWidth(str);
                 wordSprites[i]->setText(str);
                 wordSprites[i]->show(x, y, 15);
+
+                if (deathBoard && board->entries[i].value > 0) {
+                    const s16 packedGrade = board->entries[i].grade;
+                    std::string progress =
+                        GameInfo::deathGrades[getDeathGrade(packedGrade)];
+                    progress += " ";
+                    if (hasDeathLevel(packedGrade))
+                        progress +=
+                            std::to_string(getDeathRankingLevel(packedGrade));
+                    else
+                        progress += "?";
+                    progress += "L";
+                    const int progressX = x - 4 - 4 * (int)progress.size();
+                    aprints(progress, progressX - deathTextStartX, y + 2, 2);
+                }
 
                 if (board->entries[i].pro) {
                     sprite_unhide(proSprites[i], 0);
 
                     sprite_set_attr(proSprites[i], ShapeSquare, 0, 620, 15, 0);
-                    sprite_set_pos(proSprites[i], endX * 8 + 4, y);
+                    sprite_set_pos(proSprites[i], rightEdge + 4, y);
                 } else {
                     sprite_hide(proSprites[i]);
                 }
@@ -494,8 +656,8 @@ void PlayOptionScene::draw() {
             }
         }
 
-        for (int i = 0; i < 2; i++) {
-            sprite_hide(scrollSideSprites[i]);
+        for (auto& scrollSideSprite : scrollSideSprites) {
+            sprite_hide(scrollSideSprite);
         }
     } else {
         startSprite.hide();
@@ -522,12 +684,12 @@ void PlayOptionScene::draw() {
     if (refreshText || refreshOption) {
         setOptions();
         std::string next =
-            getDescription(name(), currentElement, currentOption);
+            ::getDescription(name(), currentElement, currentOption);
 
-        if (next == "" || next != scrollText) {
+        if (next.empty() || next != scrollText) {
             scrollText = next;
             clearSpriteTiles(672, 144, 1);
-            if (scrollText != "") {
+            if (!scrollText.empty()) {
                 scrollTextLength = getVariableWidth(scrollText);
 
                 const int width =
@@ -552,8 +714,8 @@ void PlayOptionScene::draw() {
             } else {
                 scrollingText[0]->setTextSlow(scrollText);
 
-                for (int i = 0; i < 2; i++) {
-                    sprite_hide(scrollSideSprites[i]);
+                for (auto& scrollSideSprite : scrollSideSprites) {
+                    sprite_hide(scrollSideSprite);
                 }
             }
         }
@@ -625,37 +787,85 @@ void ClassicScene::update() {
     PlayOptionScene::update();
 }
 
-#endif
+void ZenScene::update() {
+    if (subMode == 2 || subMode == 3) {
+        if (elementList.back()->getLabel() == "Lines Cleared") {
 
-void MultBattleScene::init() {
-    PlayOptionScene::init();
+            Element* e = elementList.back();
+            elementList.pop_back();
 
-#ifdef GBA
-
-    key_poll();
-    // Secret feature: hold L on real hardware to force cable mode
-    if (!inaccurateEmulator && (key_held(KEY_L) || logInitMgba()))
-        // mGBA only supports cable, so set it to speed up initial multiplayer
-        // sync
-        linkConnection->setProtocol(LinkUniversal::Protocol::CABLE);
-    else if (inaccurateEmulator)
-        // gpSP only does wireless
-        linkConnection->setProtocol(LinkUniversal::Protocol::WIRELESS_AUTO);
-    else
-        // This undoes the hold L override if exiting and returning to this
-        // screen
-        linkConnection->setProtocol(LinkUniversal::Protocol::AUTODETECT);
-
-    if (!inaccurateEmulator) {
-        rumbleHandler = interrupt_get_handler(INTR_SERIAL);
-        interrupt_set_handler(INTR_SERIAL, LINK_UNIVERSAL_ISR_SERIAL);
+            delete e;
+            options--;
+        }
+    } else {
+        if (elementList.back()->getLabel() != "Lines Cleared") {
+            elementList.push_back(new ZenLinesElement());
+            refreshText = true;
+            options++;
+        }
     }
 
-    linkConnection->activate();
+    PlayOptionScene::update();
+}
 
 #endif
 
+int lastState = 0;
+void MultBattleScene::init() {
+#ifdef MULTIBOOT
+    toggleBG(3, false);
+
+    loadSpriteTiles(512 + 64, title1tiles_bin, 8, 4);
+    loadSpriteTiles(512 + 96, title2tiles_bin, 8, 4);
+
+    loadPalette(12 + 16, 0, title_pal_bin, title_pal_bin_size / 2);
+    loadTiles(2, 102, sprite37tiles_bin, sprite37tiles_bin_size / 32);
+    loadTiles(2, 105, sprite41tiles_bin, sprite41tiles_bin_size / 32);
+
+    setSkin();
+    setLightMode();
+
+    clearSprites(128);
+
+    // backgroundGrid
+    setTiles(26, 0, 32 * 32,
+             tileBuild(35 * (!savefile->settings.lightMode), false, false, 0));
+
+    for (int i = 0; i < MAX_WORD_SPRITES; i++)
+        wordSprites[i] = new WordSprite(i, 32 + i * 3, 256 + i * 12);
+
+    for (int i = 0; i < MAX_WORD_SPRITES; i++)
+        wordSprites[i]->setup(i, 64 + i * 3, 256 + i * 12, false);
+
+    clearSpriteTiles(256, 12 * MAX_WORD_SPRITES, 1);
+
+    enableBlend((0b000000 << 8) + (1 << 6) + (1 << 3));
+#elif defined(GBA)
+    multiplayerLink->universal->setProtocol(multiplayerProtocol);
+    rumbleHandler = interrupt_get_handler(INTR_SERIAL);
+    interrupt_set_handler(INTR_SERIAL, LINK_UNIVERSAL_ISR_SERIAL);
+#endif
+#ifndef MULTIBOOT
+    PlayOptionScene::init();
+#endif
+
+    multiplayerLink->active = true;
+
+    lastState = 0;
+
     clearSpriteTiles(672, 144, 1);
+    resetSmallText();
+
+    // Sync winTargetIndex with current multiplayerLink target (e.g. after Play
+    // Again)
+    if (multiplayerLink->targetWins > 0) {
+        for (int i = 0; i < 3; i++) {
+            if (winTargets[i] == multiplayerLink->targetWins) {
+                winTargetIndex = i;
+                break;
+            }
+        }
+    }
 }
 
 void MultBattleScene::draw() {
@@ -665,34 +875,238 @@ void MultBattleScene::draw() {
     setLayerScroll(2, 0, 40);
 #endif
 
-    if (connected < 1) {
-        aprint("Waiting for", 7, 7);
-        aprint("Link Adapter", 9, 9);
-        aprint("connection...", 11, 11);
-    } else {
-        aprint("Connected!", 10, 6);
-    }
+    handleConnectionDisplay();
+
+#ifndef MULTIBOOT
+    if (choosingWinTarget)
+        showWinTargetCursor();
+    else
+        for (int i = 0; i < 2; i++)
+            sprite_hide(cursorSprites[i]);
+#endif
 
     showSprites(128);
+}
+
+void MultBattleScene::showWinTargetSelection() {
+    clearText();
+
+    for (int i = 0; i < MAX_WORD_SPRITES; i++)
+        wordSprites[i]->hide();
+#ifndef MULTIBOOT
+    for (int i = 0; i < 7; i++)
+        labels[i]->hide();
+#endif
+
+    const std::string targets = "3   5   7";
+
+    naprint("SET MATCH TARGET", 120 - getVariableWidth("SET MATCH TARGET") / 2,
+            7 * 8);
+    naprint(targets, 120 - getVariableWidth(targets) / 2, 9 * 8);
+    const std::string confirmText =
+        getStringFromKey(savefile->settings.menuKeys.confirm) + ": Confirm";
+    naprint(confirmText, 120 - getVariableWidth(confirmText) / 2, 13 * 8);
+}
+
+void MultBattleScene::showWinTargetCursor() {
+#ifndef MULTIBOOT
+    const std::string targets = "3   5   7";
+    const int targetX = 120 - getVariableWidth(targets) / 2;
+    const int selectedOffset =
+        getVariableWidth(targets.substr(0, winTargetIndex * 4));
+    const int selectedWidth =
+        getVariableWidth(std::to_string(winTargets[winTargetIndex]));
+    const int centerX = targetX + selectedOffset + selectedWidth / 2;
+    const int offset = (sinLut(cursorFloat) * 2) >> 12;
+    FIXED scale = float2fx((1.0 - ((float)0.1 * offset)));
+
+    for (int i = 0; i < 2; i++) {
+        sprite_unhide(cursorSprites[i], 0);
+        sprite_set_attr(cursorSprites[i], ShapeSquare, 0, 7 * 16, 5, 1);
+        sprite_enable_affine(cursorSprites[i], i, true);
+        sprite_set_size(cursorSprites[i], scale, i);
+
+        const int x =
+            centerX - ((selectedWidth + 8) / 2 + offset + 4) * (i ? -1 : 1) - 8;
+        sprite_set_pos(cursorSprites[i], x, 9 * 8 - 5);
+    }
+#else
+    // MULTIBOOT does not initialize OptionListScene cursor sprites.
+#endif
+}
+
+void MultBattleScene::handleConnectionDisplay() {
+    int state;
+    if (multiplayerLink->players[multiplayerLink->universal->currentPlayerId()]
+            .ready)
+        state = 1;
+    else if (multiplayerLink->stateMachine
+                 .IsInState<MultiplayerStates::PlayersAwaitReady>())
+        state = 2;
+    else
+        state = 3;
+
+    if (choosingWinTarget) {
+        for (int i = 0; i < MAX_WORD_SPRITES; i++)
+            wordSprites[i]->hide();
+#ifndef MULTIBOOT
+        for (int i = 0; i < 7; i++)
+            labels[i]->hide();
+#endif
+        return;
+    }
+
+    if (multiplayerLink->players[multiplayerLink->universal->currentPlayerId()]
+            .ready &&
+        !multiplayerLink->stateMachine.IsInState<MultiplayerStates::Lost>()) {
+        wordSprites[7]->setText("Ready!");
+#if !defined(NO_DIAGNOSE) && !defined(MULTIBOOT)
+        if (enableBot) {
+            wordSprites[7]->setText("bot Ready!");
+        }
+#endif
+        wordSprites[7]->show(236 - wordSprites[7]->width, 160 - 12, 15);
+    } else if (multiplayerLink->stateMachine
+                   .IsInState<MultiplayerStates::PlayersAwaitReady>()) {
+        wordSprites[7]->setText("Not Ready");
+#if !defined(NO_DIAGNOSE) && !defined(MULTIBOOT)
+        if (enableBot) {
+            wordSprites[7]->setText("botNot Ready");
+        }
+#endif
+        wordSprites[7]->show(236 - wordSprites[7]->width, 160 - 12, 15);
+    } else if (multiplayerLink->stateMachine
+                   .IsInState<MultiplayerStates::Playing>()) {
+        wordSprites[7]->setText("Starting!");
+        wordSprites[7]->show(236 - wordSprites[7]->width, 160 - 12, 15);
+    } else if (multiplayerLink->stateMachine
+                   .IsInState<MultiplayerStates::Lost>()) {
+        wordSprites[7]->setText("Waiting...");
+        wordSprites[7]->show(236 - wordSprites[7]->width, 160 - 12, 15);
+    } else if (multiplayerLink->stateMachine
+                   .IsInState<MultiplayerStates::Won>()) {
+        wordSprites[7]->setText("Won!");
+        wordSprites[7]->show(236 - wordSprites[7]->width, 160 - 12, 15);
+    } else if (multiplayerLink->stateMachine
+                   .IsInState<MultiplayerStates::PlayersSeeding>()) {
+        wordSprites[7]->setText("Seeding...");
+        wordSprites[7]->show(236 - wordSprites[7]->width, 160 - 12, 15);
+    } else if (multiplayerLink->stateMachine
+                   .IsInState<MultiplayerStates::PlayersPresent>()) {
+        wordSprites[7]->setText("Syncing...");
+        wordSprites[7]->show(236 - wordSprites[7]->width, 160 - 12, 15);
+    } else if (multiplayerLink->stateMachine
+                   .IsInState<MultiplayerStates::Activated>()) {
+        wordSprites[7]->setText("Reconnecting...");
+        wordSprites[7]->show(236 - wordSprites[7]->width, 160 - 12, 15);
+    } else {
+        wordSprites[7]->setText("Connecting...");
+        wordSprites[7]->show(236 - wordSprites[7]->width, 160 - 12, 15);
+    }
+
+    if (multiplayerLink->universal->isConnected() && state != 3)
+        showReadyPlayers();
+    else
+        hideReadyPlayers();
+
+    while (debugConnection.size() > 10)
+        debugConnection.pop_front();
+
+#ifndef NO_DIAGNOSE
+    int c = 0;
+    for (auto const& player : multiplayerLink->players) {
+        std::string txt =
+            ((player.first == multiplayerLink->universal->currentPlayerId())
+                 ? ">"
+                 : " ") +
+            std::to_string(player.first) + " " + player.second.toString();
+        aprint(txt, 3, 3 + c++);
+    }
+#endif
+
+    // c = 0;
+    // for (auto const& str : debugConnection) {
+    //     aprint(str, 3, 8 + c++);
+    // }
+
+    if (lastState == state)
+        return;
+
+    clearText();
+    lastState = state;
+    switch (state) {
+    case 1:
+    case 2:
+        if (state == 1)
+            naprint("                    ", 6 * 8, 15 * 8);
+        else {
+            const std::string confirmText =
+                "Press " +
+                getStringFromKey(savefile->settings.menuKeys.confirm) +
+                " to ready up!";
+            naprint(confirmText, 120 - getVariableWidth(confirmText) / 2,
+                    15 * 8);
+        }
+
+#ifdef GBA
+        naprint("Connected!", 10 * 8, 8 * 8);
+        naprint("Waiting for all players...", 4 * 8, 10 * 8);
+#else
+        naprint("Waiting for all players...", 4 * 8, 4 * 8);
+#endif
+
+        break;
+    default:
+        naprint("Waiting for connection...", 5 * 8, 9 * 8);
+        break;
+    }
 }
 
 bool MultBattleScene::control() {
     MenuKeys k = savefile->settings.menuKeys;
 
+    if (choosingWinTarget) {
+        if (key_hit(k.cancel)) {
+            choosingWinTarget = false;
+            clearText();
+            showPath();
+            lastState = 0;
+            sfx(SFX_MENUCANCEL);
+        } else if (key_hit(k.left) && winTargetIndex > 0) {
+            winTargetIndex--;
+            showWinTargetSelection();
+            sfx(SFX_MENUMOVE);
+        } else if (key_hit(k.right) && winTargetIndex < 2) {
+            winTargetIndex++;
+            showWinTargetSelection();
+            sfx(SFX_MENUMOVE);
+        } else if (key_hit(k.confirm) || key_hit(k.pause)) {
+            multiplayerLink->setMatchTarget(winTargets[winTargetIndex]);
+            multiplayerLink->broadcastState(UPDATE_STATE + MATCH_TARGET +
+                                            multiplayerLink->targetWins);
+            multiplayerLink->readyUp();
+            choosingWinTarget = false;
+            clearText();
+            showPath();
+            lastState = 0;
+            sfx(SFX_MENUCONFIRM);
+        }
+        return false;
+    }
+
+#ifndef MULTIBOOT
     if (key_hit(k.cancel)) {
         sfx(SFX_MENUCANCEL);
         if (!onScore || options == 0) {
             previousElement = name();
             previousSelection = selection;
 
-            if (path.size())
+            if (!path.empty())
                 path.pop_back();
 
             changeScene(previousScene(), Transitions::FADE);
 
-#ifdef GBA
-            linkConnection->deactivate();
-#endif
+            multiplayerLink->deactivate(false);
 
             return true;
         } else {
@@ -701,142 +1115,469 @@ bool MultBattleScene::control() {
             movingDirection = -1;
             listStart = 0;
         }
+    } else if (multiplayerLink
+                   ->stateMachine
+#else
+    if (multiplayerLink
+            ->stateMachine
+#endif
+                   .IsInState<MultiplayerStates::PlayersAwaitReady>() &&
+               !multiplayerLink
+                    ->players[multiplayerLink->universal->currentPlayerId()]
+                    .ready &&
+               (key_hit(k.confirm) || key_hit(k.pause))) {
+        if (multiplayerLink->universal->currentPlayerId() == 0 &&
+            multiplayerLink->targetWins == 0) {
+            choosingWinTarget = true;
+            showWinTargetSelection();
+            sfx(SFX_MENUCONFIRM);
+        } else {
+            sfx(SFX_MENUCONFIRM);
+            multiplayerLink->readyUp();
+        }
     }
+
+#if !defined(NO_DIAGNOSE) && !defined(MULTIBOOT)
+    if (key_hit(k.special3)) {
+        botThinkingSpeed = 1;
+        botSleepDuration = 10;
+        botStepMax = 1;
+        enableBot = !enableBot;
+    }
+#endif
 
     return false;
 }
 
-bool multibootSent = false;
-
 void MultBattleScene::update() {
     PlayOptionScene::update();
 
-#ifdef GBA
+    if (!multiplayerLink->active)
+        return;
 
-#ifndef MULTIBOOT
-/*if (!multibootSent) {
-    auto result = sendMultiboot();
-    if (result == LinkCableMultiboot::SUCCESS)
-        multibootSent = true;
-    else
-        switch (result) {
-            case LinkCableMultiboot::INVALID_SIZE:
-                aprint("Invalid size", 0, 0);
-                break;
-            case LinkCableMultiboot::CANCELED:
-                aprint("Canceled", 0, 0);
-                break;
-            case LinkCableMultiboot::FAILURE_DURING_HANDSHAKE:
-                aprint("Handshake failure", 0, 0);
-                break;
-            case LinkCableMultiboot::FAILURE_DURING_TRANSFER:
-                aprint("Transfer failure", 0, 0);
-                break;
-            default:
-                break;
-        }
-}*/
-#endif
-
-    linkConnection->sync();
-    // Store state of all player IDs
-    u8 currentPlayerId = linkConnection->currentPlayerId();
-    u8 currentPlayerCount = linkConnection->playerCount();
-    if (lastPlayerCount < 0 || currentPlayerCount == 0)
-        lastPlayerCount = currentPlayerCount;
-
-    if (linkConnection->isConnected()) {
-        initialPlayerCount = linkConnection->playerCount();
-        // For player 1 to inform other players to start game
-        if (multiplayerStart) {
-            multiplayerStart = false;
-            linkConnection->send(GAME_START);
-            startMultiplayerGame(nextSeed);
-            gameLoop();
-            return;
-        }
-
-        MenuKeys k = savefile->settings.menuKeys;
-
-        // Poll all remotes for data
-        for (int remotePlayerId = 0; remotePlayerId < currentPlayerCount;
-             remotePlayerId++)
-            while (remotePlayerId != currentPlayerId &&
-                   linkConnection->canRead(remotePlayerId)) {
-                u16 msg = linkConnection->read(remotePlayerId);
-                // Any ready event means we're ready too
-                if (msg == PLAYER_READY) {
-                    if (connected < 1) {
-                        refreshText = true;
-                        clearText();
-                    }
-                    connected = 1;
-                    // Messages from player 0 (1st) can start game and set seed
-                } else if (remotePlayerId == 0) {
-                    if (msg > 100)
-                        nextSeed = msg - 100;
-                    else if (msg == GAME_START) {
-                        // For clients (e.g. not player 1) to start games
-                        startMultiplayerGame(nextSeed);
-                        gameLoop();
-                        return;
-                    }
-                }
-            }
-
-        // At this point we're set up and processed incoming messages, so we
-        // wait for the players to be ready
-        if (currentPlayerId != 0) {
-            aprint("Waiting", 12, 13);
-            aprint("for host...", 12, 14);
-        } else {
-            // Inform new players we're all ready and what the seed is
-            if (lastPlayerCount != currentPlayerCount) {
-                lastPlayerCount = currentPlayerCount;
-                linkConnection->send(PLAYER_READY);
-            }
-            aprint("Press Start", 10, 13);
-        }
-
-        // Await start signal and otherwise re-transmit ready signal
-        if (key_hit(k.pause) && currentPlayerId == 0) {
-            u32 fullRandom = randNext();
-            // Preserve entropy of u32 within u16 register
-            u16 shortRandom = (u16)fullRandom + (u16)(fullRandom >> 16);
-            nextSeed = shortRandom & 0x1fff;
-            multiplayerStart = true;
-            linkConnection->send(nextSeed + 100);
-        } else {
-            linkConnection->send(PLAYER_READY);
-        }
-
-        aprint("             ", 0, 19);
-    } else {
-        if (connected > -1) {
-            refreshText = true;
-            clearText();
-        }
-        connected = -1;
+    if (multiplayerStart) {
+        multiplayerStart = false;
+        MatchmakingQueue::matchStarted();
+        start();
+        return;
     }
 
+    if (multiplayerLink->sync()) {
+#ifndef MULTIBOOT
+        if (lostConnection) {
+            if (multiplayerLink->active)
+                sfx(SFX_SECRET);
+            lostConnection = false;
+        }
 #endif
+    } else {
+        if (MatchmakingQueue::returnToWaitingAfterConnectionFailure())
+            return;
+
+        if (!lostConnection) {
+            refreshText = true;
+            clearText();
+            lastState = 0;
+            // TODO: Should go into commitPlayerCount
+        }
+        lostConnection = true;
+    }
+}
+
+void MultBattleScene::start() {
+    multiplayer = true;
+
+    BlockEngine::Options newOptions;
+
+    newOptions.mode = BlockEngine::BATTLE;
+    newOptions.level = 1;
+    newOptions.goal = 250;
+    newOptions.tuning = getTuning();
+
+    startGame(newOptions, nextSeed & (SEND_SEED - 1));
+    nextSeed = 0;
+
+    gameLoop();
 }
 
 void MultBattleScene::deinit() {
-    PlayOptionScene::deinit();
 #ifdef GBA
-    linkConnection->deactivate();
-    if (!inaccurateEmulator) {
-        if (rumbleHandler)
-            interrupt_set_handler(INTR_SERIAL, rumbleHandler);
-    }
+    PlayOptionScene::deinit();
+    multiplayerLink->deactivate(false);
+    if (rumbleHandler)
+        interrupt_set_handler(INTR_SERIAL, rumbleHandler);
 #endif
 }
+
+#ifndef GBA
+MultBattleScene::MultBattleScene() { this->matchMake = true; }
+
+MultBattleScene::MultBattleScene(std::string room) { roomId = std::move(room); }
+#else
+/*
+#ifndef MULTIBOOT
+void SinglePakWirelessScene::pumpMultibootFeed() {
+    if (lastResult == Link::AsyncMultiboot::Result::SUCCESS) {
+        return;
+    }
+    if (multibootState == MultibootState::FAILED_INIT) {
+        // Re-try in case adapter becomes live
+        bool result = linkWirelessMultibootAsync->sendRom(
+            Apotris_multi_gba, Apotris_multi_gba_size);
+        if (result)
+            multibootState = MultibootState::NOT_READY;
+        return;
+    }
+    if (multibootState == MultibootState::NOT_READY) {
+        return;
+    }
+    u8 progress = linkWirelessMultibootAsync->getPercentage();
+    u8 playerCount = linkWirelessMultibootAsync->playerCount();
+    if (lastResult == Link::AsyncMultiboot::Result::NONE &&
+        (lastProgress != progress || lastPlayerCount != playerCount)) {
+        clearText();
+        naprint("Uploading game to " + std::to_string(playerCount - 1) +
+                    " players...",
+                0, 9 * 8);
+        naprint("Transfer " + std::to_string(progress) + "% complete...", 0,
+                11 * 8);
+        refreshText = true;
+        lastProgress = progress;
+        lastPlayerCount = playerCount;
+        return;
+    }
+    // Attempt to persist a result of success
+    Link::AsyncMultiboot::Result result =
+        linkWirelessMultibootAsync->getResult(false);
+    if (result != Link::AsyncMultiboot::Result::SUCCESS) {
+        // Clear result if not a success result
+        linkWirelessMultibootAsync->getResult();
+    }
+    if (lastResult == result) {
+        return;
+    }
+    lastResult = result;
+    if (result == Link::AsyncMultiboot::Result::NONE) {
+        return;
+    }
+    clearText();
+    switch (result) {
+    case Link::AsyncMultiboot::Result::INVALID_DATA:
+        naprint("Invalid data", 3 * 8, 11 * 8);
+        break;
+    case Link::AsyncMultiboot::Result::FAILURE:
+        naprint("Send failure", 3 * 8, 11 * 8);
+        break;
+    case Link::AsyncMultiboot::Result::INIT_FAILED:
+        naprint("Init failure", 3 * 8, 11 * 8);
+        break;
+    default:
+    case Link::AsyncMultiboot::Result::NONE:
+        break;
+    case Link::AsyncMultiboot::Result::SUCCESS:
+        naprint("Successful!", 3 * 8, 11 * 8);
+        break;
+    }
+}
+
+void SinglePakWirelessScene::update() {
+    PlayOptionScene::update();
+    pumpMultibootFeed();
+}
+
+bool SinglePakWirelessScene::control() {
+    MenuKeys k = savefile->settings.menuKeys;
+    if (key_hit(k.cancel)) {
+        sfx(SFX_MENUCANCEL);
+        previousElement = name();
+        previousSelection = selection;
+
+        if (!path.empty())
+            path.pop_back();
+
+        changeScene(previousScene(), Transitions::FADE);
+
+        return true;
+    }
+    if (key_hit(k.confirm)) {
+        if (multibootState == MultibootState::NOT_READY &&
+            linkWirelessMultibootAsync->playerCount() > 1) {
+            sfx(SFX_MENUCONFIRM);
+            multibootState = MultibootState::READY;
+            linkWirelessMultibootAsync->markReady();
+        }
+    } else if (lastResult == Link::AsyncMultiboot::Result::SUCCESS) {
+        sfx(SFX_MENUCONFIRM);
+        multiplayerProtocol = LinkUniversal::Protocol::WIRELESS_AUTO;
+
+        if (!path.empty())
+            path.pop_back();
+
+        changeScene([](){ return new MultBattleScene(); }, Transitions::FADE);
+
+        return true;
+    }
+    return false;
+}
+
+void SinglePakWirelessScene::draw() {
+    fallingBlocks();
+
+    switch (multibootState) {
+    case READY:
+        break;
+    case NOT_READY: {
+        u8 playerCount = linkWirelessMultibootAsync->playerCount();
+        if (lastPlayerCount == playerCount) {
+            return;
+        }
+        lastPlayerCount = playerCount;
+        if (playerCount > 1) {
+            clearText();
+            sfx(SFX_SECRET);
+            naprint("Ready to send game to " + std::to_string(playerCount - 1) +
+                        " players!",
+                    0, 9 * 8);
+            naprint("Press A to send multiboot!", 2 * 8, 10 * 8);
+        } else {
+            clearText();
+            sfx(SFX_HOLD);
+            naprint("      Waiting for others...     ", 0, 9 * 8);
+        }
+        break;
+    }
+    case NONE:
+        break;
+    default:
+    case FAILED_INIT:
+        clearText();
+        naprint("No wireless adapter detected...", 2 * 8, 10 * 8);
+        break;
+    }
+    showSprites(128);
+}
+
+void SinglePakWirelessScene::startMultibootTransfer() {
+    // Begin transfer and setup interrupt
+    linkWirelessMultibootAsync->reset();
+    linkWirelessMultibootAsync->config.gameId = 0x0420;
+    linkWirelessMultibootAsync->config.timerId = 1;
+    linkWirelessMultibootAsync->config.waitForReadySignal = true;
+    linkWirelessMultibootAsync->config.userName = savefile->latestName;
+    interrupt_set_handler(INTR_SERIAL,
+                          LINK_WIRELESS_MULTIBOOT_ASYNC_ISR_SERIAL);
+    interrupt_set_handler(INTR_TIMER1, LINK_WIRELESS_MULTIBOOT_ASYNC_ISR_TIMER);
+    linkVBlankHandler = LINK_WIRELESS_MULTIBOOT_ASYNC_ISR_VBLANK;
+    bool result = linkWirelessMultibootAsync->sendRom(Apotris_multi_gba,
+                                                      Apotris_multi_gba_size);
+    if (!result)
+        multibootState = MultibootState::FAILED_INIT;
+}
+
+void SinglePakWirelessScene::init() {
+    PlayOptionScene::init();
+    clearSpriteTiles(672, 144, 1);
+    startMultibootTransfer();
+}
+
+void SinglePakWirelessScene::deinit() {
+    PlayOptionScene::deinit();
+    if (lastResult != Link::AsyncMultiboot::Result::SUCCESS) {
+        linkWirelessMultibootAsync->reset();
+    }
+    vsync();
+    interrupt_set_handler(INTR_SERIAL, LINK_UNIVERSAL_ISR_SERIAL);
+    interrupt_set_handler(INTR_TIMER1, LINK_UNIVERSAL_ISR_TIMER);
+    linkVBlankHandler = LINK_UNIVERSAL_ISR_VBLANK;
+}
+
+void SinglePakWiredScene::pumpMultibootFeed() {
+    if (lastResult == Link::AsyncMultiboot::Result::SUCCESS) {
+        return;
+    }
+    if (multibootState == MultibootState::FAILED_INIT) {
+        // Re-try in case adapter becomes live
+        bool result = linkCableMultibootAsync->sendRom(Apotris_multi_gba,
+                                                       Apotris_multi_gba_size);
+        if (result)
+            multibootState = MultibootState::NOT_READY;
+        return;
+    }
+    if (multibootState == MultibootState::NOT_READY) {
+        return;
+    }
+    u8 progress = linkCableMultibootAsync->getPercentage();
+    u8 playerCount = linkCableMultibootAsync->playerCount();
+    if (lastResult == Link::AsyncMultiboot::Result::NONE &&
+        (lastProgress != progress || lastPlayerCount != playerCount)) {
+        clearText();
+        naprint("Uploading game to " + std::to_string(playerCount - 1) +
+                    " players...",
+                0, 9 * 8);
+        naprint("Transfer " + std::to_string(progress) + "% complete...", 0,
+                11 * 8);
+        refreshText = true;
+        lastProgress = progress;
+        lastPlayerCount = playerCount;
+        return;
+    }
+    // Attempt to persist a result of success
+    Link::AsyncMultiboot::Result result =
+        linkCableMultibootAsync->getResult(false);
+    if (result != Link::AsyncMultiboot::Result::SUCCESS) {
+        // Clear result if not a success result
+        linkCableMultibootAsync->getResult();
+    }
+    if (lastResult == result) {
+        return;
+    }
+    lastResult = result;
+    if (result == Link::AsyncMultiboot::Result::NONE) {
+        return;
+    }
+    clearText();
+    switch (result) {
+    case Link::AsyncMultiboot::Result::INVALID_DATA:
+        naprint("Invalid data", 3 * 8, 11 * 8);
+        break;
+    case Link::AsyncMultiboot::Result::FAILURE:
+        naprint("Send failure", 3 * 8, 11 * 8);
+        break;
+    case Link::AsyncMultiboot::Result::INIT_FAILED:
+        naprint("Init failure", 3 * 8, 11 * 8);
+        break;
+    default:
+    case Link::AsyncMultiboot::Result::NONE:
+        break;
+    case Link::AsyncMultiboot::Result::SUCCESS:
+        naprint("Successful!", 3 * 8, 11 * 8);
+        break;
+    }
+}
+
+void SinglePakWiredScene::update() {
+    PlayOptionScene::update();
+    pumpMultibootFeed();
+}
+
+bool SinglePakWiredScene::control() {
+    MenuKeys k = savefile->settings.menuKeys;
+    if (key_hit(k.cancel)) {
+        sfx(SFX_MENUCANCEL);
+        previousElement = name();
+        previousSelection = selection;
+
+        if (!path.empty())
+            path.pop_back();
+
+        changeScene(previousScene(), Transitions::FADE);
+
+        return true;
+    }
+    if (key_hit(k.confirm)) {
+        if (multibootState == MultibootState::NOT_READY &&
+            linkCableMultibootAsync->playerCount() > 1) {
+            sfx(SFX_MENUCONFIRM);
+            multibootState = MultibootState::READY;
+            linkCableMultibootAsync->markReady();
+        }
+    } else if (lastResult == Link::AsyncMultiboot::Result::SUCCESS) {
+        sfx(SFX_MENUCONFIRM);
+        multiplayerProtocol = LinkUniversal::Protocol::CABLE;
+
+        if (!path.empty())
+            path.pop_back();
+
+        changeScene([](){ return new MultBattleScene(); }, Transitions::FADE);
+
+        return true;
+    }
+    return false;
+}
+
+void SinglePakWiredScene::draw() {
+    fallingBlocks();
+
+    switch (multibootState) {
+    case READY:
+        break;
+    case NOT_READY: {
+        u8 playerCount = linkCableMultibootAsync->playerCount();
+        if (lastPlayerCount == playerCount) {
+            return;
+        }
+        lastPlayerCount = playerCount;
+        if (playerCount > 1) {
+            clearText();
+            sfx(SFX_SECRET);
+            naprint("Ready to send game to " + std::to_string(playerCount - 1) +
+                        " players!",
+                    0, 9 * 8);
+            naprint("Press A to send multiboot!", 2 * 8, 10 * 8);
+        } else {
+            clearText();
+            sfx(SFX_HOLD);
+            naprint("      Waiting for others...     ", 0, 9 * 8);
+        }
+        break;
+    }
+    case NONE:
+        break;
+    default:
+    case FAILED_INIT:
+        clearText();
+        naprint("No cable detected...", 2 * 8, 10 * 8);
+        break;
+    }
+    showSprites(128);
+}
+
+void SinglePakWiredScene::startMultibootTransfer() {
+    // Begin transfer and setup interrupt
+    linkCableMultibootAsync->reset();
+    linkCableMultibootAsync->config.waitForReadySignal = true;
+    interrupt_set_handler(INTR_SERIAL, LINK_CABLE_MULTIBOOT_ASYNC_ISR_SERIAL);
+    linkVBlankHandler = LINK_CABLE_MULTIBOOT_ASYNC_ISR_VBLANK;
+    bool result = linkCableMultibootAsync->sendRom(Apotris_multi_gba,
+                                                   Apotris_multi_gba_size);
+    if (!result)
+        multibootState = MultibootState::FAILED_INIT;
+}
+
+void SinglePakWiredScene::init() {
+    PlayOptionScene::init();
+    clearSpriteTiles(672, 144, 1);
+
+    key_poll();
+    if (key_held(KEY_L) || key_held(KEY_R)) {
+        linkCableMultibootAsync->config.mode =
+            LinkCableMultiboot::TransferMode::SPI;
+    } else {
+        linkCableMultibootAsync->config.mode =
+            LinkCableMultiboot::TransferMode::MULTI_PLAY;
+    }
+
+    startMultibootTransfer();
+}
+
+void SinglePakWiredScene::deinit() {
+    PlayOptionScene::deinit();
+    interrupt_set_handler(INTR_SERIAL, LINK_UNIVERSAL_ISR_SERIAL);
+    interrupt_set_handler(INTR_TIMER1, LINK_UNIVERSAL_ISR_TIMER);
+    linkVBlankHandler = LINK_UNIVERSAL_ISR_VBLANK;
+    if (lastResult != Link::AsyncMultiboot::Result::SUCCESS) {
+        linkCableMultibootAsync->reset();
+    }
+}
+#endif
+*/
+#endif
 
 void PlayOptionScene::resetScoreboard() {
     vsync();
 
     resetSmallText();
+    deathRecordTextActive = false;
     clearText();
 
     clearSprites(128);
@@ -866,6 +1607,9 @@ void PlayOptionScene::resetScoreboard() {
 
         if (timer < 200) {
             timer++;
+        } else if (timer == 200) {
+            timer++;
+            rumblePattern(RUMBLE_ERR_2);
         } else {
             aprint(" YES      NO ", 8, 15);
 
@@ -940,7 +1684,15 @@ void PlayOptionScene::resetScoreboard() {
 
             memset32_fast(board, 0, sizeof(EntryBoard) / 4);
         } else {
-            savefile->boards.zen = 0;
+            if (subMode == 0) {
+                savefile->boards.zen = 0;
+                savefile->boards.zenLines = 0;
+            } else if (subMode == 1) {
+                savefile->boards.zenZone = 0;
+                savefile->boards.zenLines = 0;
+            } else {
+                savefile->boards.zenTower = 0;
+            }
         }
 
         saveSavefile();
@@ -948,3 +1700,374 @@ void PlayOptionScene::resetScoreboard() {
 
     showPath();
 }
+
+#if !defined(MULTIBOOT) && !defined(GBA)
+
+static void initQueueCursor(OBJ_ATTR* cursorSprites[2]) {
+    loadSpriteTiles(16 * 7, blockSprite, 1, 1);
+    for (int i = 0; i < 2; i++) {
+        cursorSprites[i] = &obj_buffer[1 + i];
+        sprite_set_attr(cursorSprites[i], ShapeSquare, 0, 7 * 16, 5, 1);
+        sprite_enable_affine(cursorSprites[i], i, true);
+        sprite_hide(cursorSprites[i]);
+    }
+}
+
+static void drawQueueCursor(OBJ_ATTR* cursorSprites[2], int cursorFloat,
+                            const char* option, int y) {
+    const int offset = (sinLut(cursorFloat) * 2) >> 12;
+    FIXED scale = float2fx((1.0 - ((float)0.1 * offset)));
+    const int length = option ? getVariableWidth(option) : 0;
+
+    for (int i = 0; i < 2; i++) {
+        if (!option) {
+            sprite_hide(cursorSprites[i]);
+            continue;
+        }
+        sprite_unhide(cursorSprites[i], 0);
+        sprite_enable_affine(cursorSprites[i], i, true);
+        sprite_set_size(cursorSprites[i], scale, i);
+        const int x = 120 - ((length + 8) / 2 + offset + 4) * (i ? -1 : 1) - 8;
+        sprite_set_pos(cursorSprites[i], x, y - 5);
+    }
+    showSprites(128);
+}
+
+static void drawQueueWaitingText() {
+    clearText();
+    aprint("Waiting for connection...", 2, 7);
+    aprint("You can play while waiting", 2, 9);
+    naprint("Play while waiting",
+            (240 - getVariableWidth("Play while waiting")) / 2, 13 * 8);
+    naprint("Cancel queue", (240 - getVariableWidth("Cancel queue")) / 2,
+            15 * 8);
+}
+
+void QueueWaitingScene::init() {
+    clearSprites(128);
+    resetSmallText();
+    initQueueCursor(cursorSprites);
+    setTiles(26, 0, 32 * 32,
+             tileBuild(35 * (!savefile->settings.lightMode), false, false, 0));
+    setTiles(27, 0, 32 * 32, tileBuild(34, false, false, 0));
+    drawQueueWaitingText();
+}
+
+void QueueWaitingScene::draw() {
+    fallingBlocks();
+    toggleBG(3, true);
+    drawQueueCursor(cursorSprites, cursorFloat,
+                    selection == 0 ? "Play while waiting" : "Cancel queue",
+                    (13 + selection * 2) * 8);
+}
+
+bool QueueWaitingScene::control() {
+    MenuKeys k = savefile->settings.menuKeys;
+    if (key_hit(k.up) || key_hit(k.down)) {
+        selection = !selection;
+        sfx(SFX_MENUMOVE);
+    }
+
+    if (key_hit(k.confirm)) {
+        sfx(SFX_MENUCONFIRM);
+        if (selection == 0)
+            changeScene([]() { return new ModeListScene(); },
+                        Transitions::FADE);
+        else {
+            MatchmakingQueue::cancel();
+            changeScene([]() { return new MatchMakingScene(); },
+                        Transitions::FADE);
+        }
+        return true;
+    }
+
+    if (key_hit(k.cancel)) {
+        sfx(SFX_MENUCANCEL);
+        MatchmakingQueue::cancel();
+        changeScene([]() { return new MatchMakingScene(); }, Transitions::FADE);
+        return true;
+    }
+
+    return false;
+}
+
+void QueueWaitingScene::update() {
+    canDraw = true;
+    key_poll();
+    cursorFloat = (cursorFloat + 6) % 512;
+    control();
+}
+
+void QueueWaitingScene::deinit() {
+    clearSprites(128);
+    showSprites(128);
+    clearText();
+    resetSmallText();
+}
+
+static void drawMatchFoundText(int frames) {
+    clearText();
+    aprint("MATCH FOUND", 9, 7);
+    aprint("Ready to battle?", 6, 9);
+    aprint("Starting in " + std::to_string((frames + 59) / 60) + "s", 6, 11);
+    naprint("Accept", (240 - getVariableWidth("Accept")) / 2, 14 * 8);
+    naprint("Deny", (240 - getVariableWidth("Deny")) / 2, 16 * 8);
+}
+
+void MatchFoundScene::init() {
+    previousBlendInfo = blendInfo;
+    MatchmakingQueue::activateMatchFoundScene();
+
+    clearSprites(128);
+    resetSmallText();
+    initQueueCursor(cursorSprites);
+    setTiles(26, 0, 32 * 32,
+             tileBuild(35 * (!savefile->settings.lightMode), false, false, 0));
+    setTiles(27, 0, 32 * 32, tileBuild(34, false, false, 0));
+    enableBlend((0b101110 << 8) + (1 << 6) + (1 << 3));
+    drawMatchFoundText(frames);
+
+    if (returnToGame && !paused) {
+        paused = true;
+        pauseSong();
+        pausedGame = true;
+    }
+}
+
+bool MatchFoundScene::control() {
+    MenuKeys k = savefile->settings.menuKeys;
+
+    if (key_hit(k.up) || key_hit(k.down) || key_hit(k.left) ||
+        key_hit(k.right)) {
+        selection = selection == 0 ? 1 : 0;
+        sfx(SFX_MENUMOVE);
+    } else if (key_hit(k.cancel)) {
+        sfx(SFX_MENUCANCEL);
+        MatchmakingQueue::denyMatch();
+        return true;
+    } else if (key_hit(k.confirm) && selection >= 0) {
+        sfx(SFX_MENUCONFIRM);
+        if (selection == 0)
+            MatchmakingQueue::acceptMatch();
+        else
+            MatchmakingQueue::denyMatch();
+        return true;
+    }
+
+    return false;
+}
+
+void MatchFoundScene::update() {
+    canDraw = true;
+    key_poll();
+    cursorFloat = (cursorFloat + 6) % 512;
+    if (control())
+        return;
+
+    if (--frames <= 0) {
+        sfx(SFX_MENUCANCEL);
+        MatchmakingQueue::denyMatch();
+        return;
+    }
+
+    drawMatchFoundText(frames);
+}
+
+void MatchFoundScene::draw() {
+    fallingBlocks();
+    toggleBG(3, true);
+    drawQueueCursor(cursorSprites, cursorFloat,
+                    selection < 0    ? nullptr
+                    : selection == 0 ? "Accept"
+                                     : "Deny",
+                    (14 + selection * 2) * 8);
+}
+
+void MatchFoundScene::deinit() {
+    clearSprites(128);
+    showSprites(128);
+    clearText();
+    resetSmallText();
+    enableBlend(previousBlendInfo);
+    if (pausedGame) {
+        paused = false;
+        resumeSong();
+        pausedGame = false;
+    }
+}
+
+void MatchMakingScene::init() {
+#if defined(PC) || defined(ANDROID) || defined(PORTMASTER)
+    fetchOnlinePlayerCount();
+#endif
+
+    clearSprites(128);
+    showSprites(128);
+
+    clearSpriteTiles(256, 12 * 2, 1);
+    for (int i = 0; i < 2; i++)
+        wordSprites[i].setup(i, 64 + i * 3, 256 + i * 12, false);
+
+    clearTilemap(29);
+#if defined(PC) || defined(ANDROID) || defined(PORTMASTER)
+    drawMatchMakingText();
+#else
+    std::string str1 = "Who would you like";
+    std::string str2 = "to play with?";
+    naprint(str1, (240 - getVariableWidth(str1)) / 2, 56);
+    naprint(str2, (240 - getVariableWidth(str2)) / 2, 66);
+#endif
+
+    wordSprites[0].setText("FRIENDS");
+    wordSprites[0].show(48, 104, 14);
+
+    wordSprites[1].setText("RANDOMS");
+    wordSprites[1].show(120, 104, 14);
+
+    // backgroundGrid
+    setTiles(26, 0, 32 * 32,
+             tileBuild(35 * (!savefile->settings.lightMode), false, false, 0));
+
+    setTiles(27, 0, 32 * 32, tileBuild(34, false, false, 0));
+
+    lengths[0] = wordSprites[0].width;
+    lengths[1] = wordSprites[1].width;
+
+    pos[0] = 48 + lengths[0] / 2;
+    pos[1] = 120 + lengths[1] / 2;
+
+    loadSpriteTiles(16 * 7, blockSprite, 1, 1);
+    for (int i = 0; i < 2; i++) {
+        cursorSprites[i] = &obj_buffer[1 + i];
+        sprite_set_attr(cursorSprites[i], ShapeSquare, 0, 7 * 16, 5, 1);
+        sprite_enable_affine(cursorSprites[i], i, true);
+        sprite_hide(cursorSprites[i]);
+    }
+
+    enableBlend((0b101110 << 8) + (1 << 6) + (1 << 3));
+}
+
+std::string nameInput(int, bool* = nullptr);
+
+bool MatchMakingScene::control() {
+    MenuKeys k = savefile->settings.menuKeys;
+
+    if (key_hit(k.left) || key_hit(k.right)) {
+        playRandoms = !playRandoms;
+        sfx(SFX_MENUMOVE);
+    }
+
+    if (key_hit(k.confirm)) {
+        sfx(SFX_MENUCONFIRM);
+        if (!playRandoms) {
+            clearText();
+            clearSmallText();
+            hideSprites = true;
+#ifdef GBA
+            changeScene([]() { return new MultBattleScene(); },
+                        Transitions::FADE);
+#else
+            bool cancelled = false;
+            roomId = nameInput(-1, &cancelled);
+            if (cancelled) {
+                changeScene([]() { return new MainMenuScene(); },
+                            Transitions::FADE);
+                return false;
+            }
+
+            // Keep malformed input from reaching the WebSocket connection if
+            // the input loop exits without accepting a room code.
+            if (roomId.find_first_not_of(' ') == std::string::npos) {
+                roomId.clear();
+                changeScene([]() { return new MatchMakingScene(); },
+                            Transitions::FADE);
+                return false;
+            }
+
+            MatchmakingQueue::start();
+            changeScene([]() { return new QueueWaitingScene(); },
+                        Transitions::FADE);
+#endif
+        } else {
+#ifdef GBA
+            changeScene([]() { return new MultBattleScene(); },
+                        Transitions::FADE);
+#else
+            roomId = "";
+            MatchmakingQueue::start();
+            changeScene([]() { return new QueueWaitingScene(); },
+                        Transitions::FADE);
+#endif
+        }
+    } else if (key_hit(k.cancel)) {
+        sfx(SFX_MENUCANCEL);
+        changeScene([]() { return new MainMenuScene(); }, Transitions::FADE);
+    }
+
+    return false;
+}
+
+void MatchMakingScene::draw() {
+    fallingBlocks();
+
+    int offset = (sinLut(cursorFloat) * 2) >> 12;
+    FIXED scale = float2fx((1.0 - ((float)0.1 * offset)));
+
+    const int y = 104;
+
+    for (int i = 0; i < 2; i++) {
+        sprite_unhide(cursorSprites[i], 0);
+        sprite_enable_affine(cursorSprites[i], i, true);
+        sprite_set_size(cursorSprites[i], scale, i);
+
+        int x = pos[playRandoms] -
+                ((lengths[playRandoms] + 8) / 2 + offset + 4) * ((i) ? -1 : 1) -
+                8;
+
+        sprite_set_pos(cursorSprites[i], x, y - 5);
+    }
+
+#if defined(PC) || defined(ANDROID) || defined(PORTMASTER)
+    const int totalPlayers = onlinePlayerCount.load();
+    if (!onlinePlayerCountShown && totalPlayers >= 0) {
+        drawMatchMakingText(totalPlayers);
+        onlinePlayerCountShown = true;
+    }
+#endif
+
+    if (!hideSprites) {
+        wordSprites[0].show(48, 104, 14 + (playRandoms == 0));
+        wordSprites[1].show(120, 104, 14 + (playRandoms == 1));
+    } else {
+        wordSprites[0].hide();
+        wordSprites[1].hide();
+    }
+
+    showSprites(128);
+}
+
+void MatchMakingScene::update() {
+    canDraw = true;
+    key_poll();
+
+    cursorFloat += 6;
+    if (cursorFloat >= 512)
+        cursorFloat = 0;
+
+#if defined(PC) || defined(ANDROID) || defined(PORTMASTER)
+    if (++timer >= ONLINE_PLAYER_COUNT_REFRESH_FRAMES) {
+        timer = 0;
+        onlinePlayerCountShown = false;
+        fetchOnlinePlayerCount();
+    }
+#endif
+
+    control();
+}
+
+void MatchMakingScene::deinit() {
+    clearText();
+    clearSmallText();
+    resetSmallText();
+}
+#endif

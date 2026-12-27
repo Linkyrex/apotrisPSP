@@ -2,7 +2,7 @@
 
 #include "blockEngine.hpp"
 #include "def.h"
-#include "multiplayerClasses.h"
+#include <functional>
 #ifdef GBA
 #include "LinkUniversal.hpp"
 #endif
@@ -11,6 +11,7 @@
 #include <map>
 #include <string>
 #include <tuple>
+#include <utility>
 
 // The hold shortcut reads the physical face buttons rather than the rebindable
 // game keys, so its name has to follow the platform's button names. The label
@@ -25,7 +26,7 @@
 
 extern int previousSelection;
 
-extern void sceneSwitcher(std::string str);
+extern void sceneSwitcher(const std::string& str);
 extern const std::list<std::string> menuOptions;
 extern const std::list<std::string> gameOptions;
 extern const std::list<std::string> settingsOptions;
@@ -36,9 +37,27 @@ static const int READY = 0xC0DE;
 
 static const int START = 0xBEEF;
 
-extern std::string getDescription(std::string element);
-extern std::string getDescription(std::string mode, std::string element,
-                                  std::string option);
+extern std::string getDescription(const std::string& element);
+extern std::string getDescription(const std::string& mode,
+                                  const std::string& element,
+                                  const std::string& option);
+
+enum class GameElements { NONE, FIELD, HOLD, QUEUE, TIMER, LENGTH };
+
+class Position {
+public:
+    s16 x = 0;
+    s16 y = 0;
+
+    Position() {}
+
+    Position(s16 x, s16 y) {
+        this->x = x;
+        this->y = y;
+    }
+};
+
+extern Position gameLayout[(int)GameElements::LENGTH];
 
 class Scene {
 public:
@@ -47,11 +66,25 @@ public:
     virtual bool control() = 0;
     virtual void init() = 0;
     virtual void deinit() = 0;
-    virtual Scene* previousScene() = 0;
+    virtual std::function<Scene*()> previousScene() = 0;
 
-    Scene() {};
+    // Queueing pauses only while editing settings
+    virtual bool suspendsMatchmaking() const { return false; }
+    virtual bool isQueueWaitingScene() const { return false; }
+    virtual bool isMatchFoundScene() const { return false; }
 
-    virtual ~Scene() {};
+    Scene() = default;
+
+    virtual ~Scene(){};
+};
+
+class SceneFactory {
+public:
+    virtual Scene* create() = 0;
+
+    SceneFactory() = default;
+
+    virtual ~SceneFactory(){};
 };
 
 extern Scene* scene;
@@ -63,7 +96,6 @@ class GameScene : public Scene {
     void init();
     void deinit();
 
-    WordSprite wordSprites[MAX_WORD_SPRITES];
     WordSprite creditSprites[3];
 
     void countdown();
@@ -73,38 +105,43 @@ class GameScene : public Scene {
     void showComboStreak();
     int pauseMenu();
     void endScreen();
-    void showModeText();
-    void showStats(bool, std::string, std::string, bool);
+    static void showModeText();
+    void showStats(bool, const std::string&, const std::string&, bool) const;
     void setupCredits();
     void showCredits();
     void refreshCredits();
-    void checkSounds();
+    static void checkSounds();
     bool reconnect();
     int handleMultiplayer(bool duringGame);
     int endScreenSetup();
-    void showReadyPlayers();
+    void showScoreboard();
 
     bool counted = false;
+    bool resumingExistingGame = false;
+    bool preventLayeredCountdowns =
+        false; // TODO I feel like this can be done better
     bool skipSong = false;
 
     int timesPaused = 0;
 
-    Scene* previousScene() { return NULL; };
+    std::function<Scene*()> previousScene() { return nullptr; };
 
     ~GameScene() { deinit(); };
 
-    static void ProcessMultiplayerPacket(u16 data,
-                                         RemotePlayerId remotePlayerId);
+    void showReadyPlayers();
 
-    static void ProcessGameUpdate(int command, int value,
-                                  RemotePlayerId remotePlayerId);
+public:
+    static void UpdateEnemyBoard(int command, int value, u8 linkPlayerId);
 
-    static void UpdateEnemyBoard(int command, int value,
-                                 RemotePlayerId remotePlayerId);
+    WordSprite wordSprites[MAX_WORD_SPRITES];
 
-    static void updateRank();
+    GameScene(bool resumeExistingGame = false)
+        : resumingExistingGame(resumeExistingGame) {}
+
+    void showEndScreenOptions();
 };
 
+#ifndef MULTIBOOT
 class TitleScene : public Scene {
     WordSprite wordSprites[MAX_WORD_SPRITES];
 
@@ -126,10 +163,11 @@ class TitleScene : public Scene {
     bool control();
     void init();
     void deinit();
-    Scene* previousScene() { return NULL; };
+    std::function<Scene*()> previousScene() { return nullptr; };
 
     ~TitleScene() { deinit(); };
 };
+#endif
 
 class SimpleListScene : public Scene {
 public:
@@ -184,22 +222,49 @@ public:
 
     bool refreshText = true;
 
-    void draw();
+    virtual void draw();
     void update();
-    bool control();
+    virtual bool control();
     void init();
     void deinit();
-    Scene* previousScene() { return NULL; };
+    std::function<Scene*()> previousScene() { return nullptr; };
+
+    virtual int scrollTextY() const { return 152; }
+    virtual bool showBlockScrollMarkers() const { return true; }
+
+    virtual std::string getDescription() {
+        return ::getDescription(currentOption);
+    };
 
     ~SimpleListScene() { deinit(); };
 };
 
+#ifndef MULTIBOOT
 class MainMenuScene : public SimpleListScene {
+    bool donationVisible = false;
+    std::string selectHint;
+#ifndef GBA
+    int mageTimer = 0;
+    int mageFrame = 0;
+    OBJ_ATTR* mageSprites[2] = {};
+    u16 previousMagePalette[16] = {};
+#endif
+
 public:
     void init();
+    void draw() override;
+    void update();
+    bool control() override;
     void deinit();
+    ~MainMenuScene();
 
-    Scene* previousScene();
+    int scrollTextY() const override { return donationVisible ? 4 : 152; }
+    bool showBlockScrollMarkers() const override { return !donationVisible; }
+    std::string getDescription() override;
+
+    bool showingUpdateNotification = false;
+
+    std::function<Scene*()> previousScene();
     std::list<std::string> getOptionList() {
         std::list<std::string> result = menuOptions;
 
@@ -213,10 +278,11 @@ public:
     };
     std::string name() { return ""; };
 };
+#endif
 
 class ModeListScene : public SimpleListScene {
 public:
-    Scene* previousScene();
+    std::function<Scene*()> previousScene();
 
     std::list<std::string> getOptionList() {
         std::list<std::string> l = gameOptions;
@@ -241,6 +307,7 @@ public:
     virtual bool action() { return false; };
     virtual int getValue() { return 0; };
     virtual std::string getCurrentOption() { return ""; };
+    virtual bool isSelectable() { return true; };
 
     Element() {}
 
@@ -312,13 +379,98 @@ public:
     bool control();
     void init();
     void deinit();
-    virtual Scene* previousScene() { return NULL; };
+    virtual std::function<Scene*()> previousScene() { return nullptr; };
+
+    virtual std::string getDescription() {
+        return ::getDescription(currentOption);
+    };
 
     ~OptionListScene() { deinit(); };
 };
 
+#if !defined(GBA) && !defined(MULTIBOOT)
+class QueueWaitingScene : public Scene {
+public:
+    int selection = 0;
+    int cursorFloat = 0;
+    OBJ_ATTR* cursorSprites[2];
+
+    void draw();
+    void update();
+    bool control();
+    void init();
+    void deinit();
+    std::function<Scene*()> previousScene() {
+        return [] { return new ModeListScene(); };
+    };
+    bool isQueueWaitingScene() const override { return true; }
+    ~QueueWaitingScene() { deinit(); };
+};
+
+class MatchFoundScene : public Scene {
+public:
+    int selection = -1;
+    int cursorFloat = 0;
+    OBJ_ATTR* cursorSprites[2];
+    int frames = 10 * 60;
+    int previousBlendInfo = 0;
+    bool pausedGame = false;
+
+    explicit MatchFoundScene(bool shouldReturnToGame)
+        : returnToGame(shouldReturnToGame) {}
+
+    void draw();
+    void update();
+    bool control();
+    void init();
+    void deinit();
+    std::function<Scene*()> previousScene() { return nullptr; };
+    bool isMatchFoundScene() const override { return true; }
+    ~MatchFoundScene() { deinit(); };
+
+private:
+    bool returnToGame = false;
+};
+#endif
+
+#ifndef GBA
+class MatchMakingScene : public Scene {
+public:
+    int timer = 0;
+
+    bool playRandoms = true;
+
+    int cursorFloat = 0;
+#if defined(PC) || defined(ANDROID) || defined(PORTMASTER)
+    bool onlinePlayerCountShown = false;
+#endif
+
+    WordSprite wordSprites[2];
+
+    OBJ_ATTR* cursorSprites[2];
+
+    int lengths[2];
+
+    int pos[2];
+
+    std::string room;
+
+    void draw();
+    void update();
+    bool control();
+    void init();
+    void deinit();
+    std::function<Scene*()> previousScene() {
+        return [] { return new MainMenuScene(); };
+    };
+    bool hideSprites = false;
+};
+#endif
+
+#ifndef MULTIBOOT
 class ConfirmSaveScene : public Scene {
 public:
+    bool suspendsMatchmaking() const override { return true; };
     int timer = 0;
 
     bool cancel = true;
@@ -343,42 +495,21 @@ public:
 
     ConfirmSaveScene(int type) { this->type = type; }
 
-    Scene* previousScene() { return new MainMenuScene(); };
+    std::function<Scene*()> previousScene() {
+        return [] { return new MainMenuScene(); };
+    };
 
     ~ConfirmSaveScene() { deinit(); };
 };
 
-class ConfirmEmuScene : public Scene {
-public:
-    int timer = 0;
-
-    bool cancel = true;
-
-    int cursorFloat = 0;
-
-    WordSprite wordSprites[2];
-
-    OBJ_ATTR* cursorSprites[2];
-
-    int lengths[2];
-
-    int pos[2];
-
-    void draw();
-    void update();
-    bool control();
-    void init();
-    void deinit();
-    Scene* previousScene() { return new MainMenuScene(); };
-};
-
 class SettingsScene : public SimpleListScene {
 public:
-    Scene* previousScene() {
+    bool suspendsMatchmaking() const override { return true; };
+    std::function<Scene*()> previousScene() {
         if (settingsChanged())
-            return new ConfirmSaveScene(0);
+            return [] { return new ConfirmSaveScene(0); };
         else
-            return new MainMenuScene();
+            return [] { return new MainMenuScene(); };
     };
 
     std::list<std::string> getOptionList() {
@@ -386,6 +517,14 @@ public:
 
 #ifndef GBA
         result.push_front("Video");
+#else
+        result.push_back("Sleep");
+#endif
+
+#ifdef ANDROID
+        auto it = result.begin();
+        std::advance(it, 4);
+        result.insert(it, "Touch");
 #endif
 
         return result;
@@ -393,8 +532,6 @@ public:
 
     std::string name() { return "Settings"; };
 };
-
-#ifndef MULTIBOOT
 
 class CreditsScene : public Scene {
 public:
@@ -421,7 +558,9 @@ public:
     bool control();
     void init();
     void deinit();
-    Scene* previousScene() { return new MainMenuScene(); };
+    std::function<Scene*()> previousScene() {
+        return [] { return new MainMenuScene(); };
+    };
 
     ~CreditsScene() { deinit(); };
 };
@@ -430,7 +569,9 @@ class LinksScene : public SimpleListScene {
 
 public:
     // void init();
-    Scene* previousScene() { return new MainMenuScene(); };
+    std::function<Scene*()> previousScene() {
+        return [] { return new MainMenuScene(); };
+    };
 
     std::list<std::string> getOptionList() {
         return {
@@ -443,6 +584,32 @@ public:
 
     std::string name() { return "Links"; };
 };
+
+#endif
+
+class MultiplayerExceptionScene : public Scene {
+private:
+    std::string what;
+    const std::string name = "Multi error";
+
+public:
+    WordSprite* wordSprites[MAX_WORD_SPRITES];
+
+    explicit MultiplayerExceptionScene(std::string error) {
+        what = std::move(error);
+    }
+
+    void draw();
+    void update();
+    bool control();
+    void init();
+    void deinit();
+    std::function<Scene*()> previousScene();
+    ;
+
+    ~MultiplayerExceptionScene() { deinit(); };
+};
+#ifndef MULTIBOOT
 
 class QRScene : public Scene {
 public:
@@ -464,7 +631,9 @@ public:
     bool control();
     void init();
     void deinit();
-    Scene* previousScene() { return new LinksScene(); };
+    virtual std::function<Scene*()> previousScene() {
+        return [] { return new LinksScene(); };
+    };
 
     ~QRScene() { deinit(); };
 };
@@ -504,17 +673,25 @@ public:
 #include "paypal_qr_bin.h"
 
 class DonateLinkScene : public QRScene {
+    bool fromMainMenu = false;
+
 public:
+    explicit DonateLinkScene(bool fromMenu = false)
+        : fromMainMenu(fromMenu) {
+        qrX = 29;
+        qrY = 29;
+    }
+    std::function<Scene*()> previousScene() override {
+        if (fromMainMenu)
+            return [] { return new MainMenuScene(); };
+        return QRScene::previousScene();
+    }
     std::string name() override { return "Donate"; }
 
     u8* getData() override { return (u8*)paypal_qr_bin; }
 
     std::string getLink() override { return "https://apotris.com/donate"; }
 
-    DonateLinkScene() {
-        qrX = 29;
-        qrY = 29;
-    }
 };
 
 #include "discord_qr_bin.h"
@@ -535,6 +712,40 @@ public:
 
 #endif
 
+#ifdef GBA
+class MultiplayerProtocolScene : public Scene {
+public:
+    int timer = 0;
+
+    bool cancel = true;
+
+    int cursorFloat = 0;
+
+    WordSprite wordSprites[2];
+
+    OBJ_ATTR* cursorSprites[2];
+
+    int lengths[2];
+
+    int pos[2];
+
+    void draw();
+    void update();
+    bool control();
+    void init();
+    void deinit();
+#ifndef MULTIBOOT
+    std::function<Scene*()> previousScene() {
+        return [] { return new MainMenuScene(); };
+    };
+#else
+    std::function<Scene*()> previousScene() {
+        return [] { return new MultiplayerProtocolScene(); };
+    };
+#endif
+};
+#endif
+
 class LabelElement : public Element {
     std::string label;
 
@@ -543,12 +754,18 @@ public:
 
     std::string getCurrentOption() override { return "\n"; }
 
+    bool isSelectable() override { return false; }
+
     LabelElement(std::string l) { label = l; }
 };
 
 enum class Transitions { INSTANT, FADE, SCANLINE };
 
-extern void changeScene(Scene* newScene);
-extern void changeScene(Scene* newScene, Transitions transition);
+extern void changeScene(std::function<Scene*()> factory);
+extern void changeScene(std::function<Scene*()> factory,
+                        Transitions transition);
+extern void checkSceneSwitch();
 
 extern int rank;
+extern u8 attackAnimationTimers[4];
+const int animationMax = 15;

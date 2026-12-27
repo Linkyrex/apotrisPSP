@@ -1,18 +1,25 @@
 #include "blockEngine.hpp"
 #include "def.h"
 #include "logging.h"
+#include "matchmakingQueue.hpp"
 #include "menu.h"
+#include "platform.hpp"
+#include "rumblePatterns.hpp"
 #include "sprites.h"
 #include "tetromino.hpp"
 #include "text.h"
 #include <string>
 #include <tuple>
 
+#include "multiplayerClasses.h"
 #ifdef GBA
+#include "sceneModes.hpp"
 #include <rumble.h>
 #endif // GBA
 
 #include "achievementStructure.h"
+#include "classic_pal_bin.h"
+#include "logging.h"
 #include "scene.hpp"
 #include "sceneHandling.hpp"
 #include <posprintf.h>
@@ -20,38 +27,55 @@
 using namespace BlockEngine;
 
 void diagnose();
-void clearGlow();
+
 void addGlow(Drop);
-void addPlaceEffect(Drop);
-void drawFrame(int layer);
-void drawFrameBackgrounds();
-void drawGrid();
-void progressBar(int layer);
+void addPlaceEffect(const Drop&);
+
 void showBar(int, int, int, int, int);
+void showAttackBar(const std::list<Garbage>&, int, int, int, int);
+
 void showBestMove();
 bool checkDiagonal(uint32_t);
 void showSpeedMeter(int);
-void hideMinos();
+
 void disappear();
 INLINE int getBoard(int, int);
 void zoneFlash();
-void resetZonePalette();
+
 void rainbowPalette();
-void frameSnow(int layer);
+
 void showZoneText();
 void showFullMeter();
 Function getActionFromKey(int key);
 void liftKeys();
 void setJourneyGraphics(Save* save, int level);
 void replayControl();
-void checkPeek();
+
 void showSpawn();
+void showTowerScrollIndicator();
 static void screenShake();
 
-INLINE int prep(int n);
-IWRAM_CODE void updateGrid();
+Position gameLayout[(int)GameElements::LENGTH] = {
+    Position(0, 0),          // NONE
+    Position(10 * 8, 0),     // FIELD (must be *8)
+    Position(5 * 8, 10 * 8), // HOLD
+    Position(173, 12),       // QUEUE
+};
 
+Position altLayout[(int)GameElements::LENGTH] = {
+    Position(0, 0),           // NONE
+    Position(7 * 8, -32),     // FIELD (must be *8)
+    Position(7 * 8 - 3, -56), // HOLD
+    Position(173 - 29, -32),  // QUEUE
+};
+
+INLINE int prep(int n);
+
+#ifdef GBA
+__attribute((section(".iwram.game")))
+#endif
 Game* game = nullptr;
+
 OBJ_ATTR* pawnSprite;
 OBJ_ATTR* pawnShadow;
 OBJ_ATTR* holdSprite;
@@ -68,7 +92,7 @@ int clearTimer = 0;
 
 int maxClearTimer = 20;
 
-std::string clearTypeText = "";
+std::string clearTypeText;
 #define maxClearTextTimer 100
 #define clearTextHeight 15
 
@@ -104,9 +128,11 @@ static int flashTimer = 0;
 COLOR* previousPalette = nullptr;
 
 static int rainbowTimer = 1;
-static bool rainbowIncreasing = 0;
+static bool rainbowIncreasing = false;
 
 static u16 rainbow[5];
+
+static int wiggleTimer = 0;
 
 static bool creditRefresh = false;
 static u16 fullMeterTimer = 0;
@@ -206,9 +232,19 @@ void GameScene::updateText() {
         showFinesseCombo();
         showPPS();
     }
+
+#if defined(PC) || defined(ANDROID)
+    showBattery();
+#endif
 }
 
 void GameScene::checkSounds() {
+    if (game->sounds.attackApplied)
+        sfx(SFX_ATTACK_APPLIED);
+
+    if (game->sounds.attackReceived)
+        sfx(SFX_ATTACK_RECEIVED);
+
     if (game->sounds.hold)
         sfx(SFX_HOLD);
 
@@ -219,10 +255,42 @@ void GameScene::checkSounds() {
         sfx(SFX_SHIFT2);
 
     if (game->sounds.place) {
-        if (!game->zoneTimer) {
-            sfx(SFX_PLACE);
-        } else {
+        if (game->zoneTimer) {
             sfxRate(SFX_PLACE, 0.5);
+
+            // Ripple Zone Rumble mode, Ripples on piece Drop
+            if (savefile->settings.zoneRumbleMode == 2) {
+                u8 zoneStrengthMod = 0;
+                switch (game->zonedLines) {
+                case 0 ... 3:
+                    zoneStrengthMod = 0;
+                    break;
+                case 4 ... 7:
+                    zoneStrengthMod = 1;
+                    break;
+                case 8 ... 11:
+                    zoneStrengthMod = 2;
+                    break;
+                case 12 ... 15:
+                    zoneStrengthMod = 2;
+                    break;
+                case 16 ... 19:
+                    zoneStrengthMod = 3;
+                    break;
+                default:
+                    zoneStrengthMod = 3;
+                    break;
+                }
+                rumblePatternLowPri(RUMBLE_ZONE_RIPPLE, zoneStrengthMod);
+            } else {
+                // Zone Rumble Continuous/Off
+                rumblePatternLowPri(RUMBLE_PLACE);
+            }
+
+        } else {
+            sfx(SFX_PLACE);
+
+            rumblePatternLowPri(RUMBLE_PLACE);
         }
 
         if (savefile->settings.screenShakeType == 0) {
@@ -236,15 +304,13 @@ void GameScene::checkSounds() {
         }
 
         if (!game->sounds.finesse && game->trainingMode)
-            for (int i = 0; i < 3; i++)
-                sprite_hide(moveSprites[i]);
-
-        rumbleStart(rumbleMax * savefile->settings.rumble);
+            for (auto& moveSprite : moveSprites)
+                sprite_hide(moveSprite);
     }
 
     if (game->sounds.invalid) {
         sfx(SFX_INVALID);
-        rumbleStart(rumbleMax * savefile->settings.rumble);
+        rumblePatternLowPri(RUMBLE_PLACE);
     }
 
     if (game->sounds.rotate)
@@ -258,12 +324,13 @@ void GameScene::checkSounds() {
     }
 
     if (game->sounds.clear) {
+        int speed = game->comboCounter;
+        if (game->previousClear.cascadeComplexity > 1)
+            speed += game->previousClear.cascadeComplexity - 1;
+        if (speed > 10)
+            speed = 10;
 
         if (game->previousClear.linesCleared <= 4) {
-            int speed = game->comboCounter;
-            if (speed > 10)
-                speed = 10;
-
             sfxRate(SFX_LEVELUP,
                     (1.0 + (float)speed / 10) / (1 + (game->zoneTimer != 0)));
         } else {
@@ -276,15 +343,24 @@ void GameScene::checkSounds() {
         if (game->zoneTimer) {
 
         } else if (game->previousClear.isPerfectClear == 1) {
-            soundEffect = SFX_PERFECTCLEAR;
-            clearTypeText = "perfect clear";
+            if ((game->gameMode == MARATHON && game->subMode == 2) ||
+                (game->gameMode == ZEN && game->subMode == 2)) {
+                soundEffect = SFX_PERFECTSCROLL;
+                clearTypeText = "perfect scroll";
+            } else {
+                soundEffect = SFX_PERFECTCLEAR;
+                clearTypeText = "perfect clear";
+            }
             effectList.push_back(Effect(0));
+            rumblePattern(RUMBLE_PERFECT_CLEAR, speed);
         } else if (game->previousClear.isTSpin == 2) {
-            if (game->previousClear.isBackToBack == 1)
+            if (game->previousClear.isBackToBack == 1) {
                 soundEffect = SFX_BACKTOBACKTSPIN;
-            else
+                rumblePattern(RUMBLE_TSPIN_B2B, speed);
+            } else {
                 soundEffect = SFX_TSPIN;
-
+                rumblePattern(RUMBLE_TSPIN, speed);
+            }
             if (game->previousClear.linesCleared == 1) {
                 clearTypeText = "t-spin single";
             } else if (game->previousClear.linesCleared == 2) {
@@ -296,43 +372,56 @@ void GameScene::checkSounds() {
             soundEffect = SFX_TSPINMINI;
 
             clearTypeText = "t-spin mini";
+            rumblePattern(RUMBLE_TSPIN_MINI, speed);
         } else if (game->previousClear.linesCleared > 4) {
             int n = game->previousClear.linesCleared;
             if (n < 8) {
                 clearTypeText = "quad";
                 soundEffect = SFX_QUAD;
+                rumblePattern(RUMBLE_QUAD, speed);
             } else if (n < 12) {
                 clearTypeText = "octo";
                 soundEffect = SFX_OCTORIS;
+                rumblePattern(RUMBLE_OCTORIS, speed);
             } else if (n < 16) {
                 clearTypeText = "dodeca";
                 soundEffect = SFX_DODECATRIS;
+                rumblePattern(RUMBLE_DODECATRIS, speed);
             } else if (n < 18) {
                 clearTypeText = "decahexa";
                 soundEffect = SFX_DECAHEXATRIS;
+                rumblePattern(RUMBLE_DECAHEXATRIS, speed);
             } else if (n < 20) {
                 clearTypeText = "perfectus";
                 soundEffect = SFX_PERFECTRIS;
+                rumblePattern(RUMBLE_PERFECTRIS, speed);
             } else {
                 clearTypeText = "ultimus";
                 soundEffect = SFX_ULTIMATRIS;
+                rumblePattern(RUMBLE_ULTIMATRIS, speed);
             }
         } else if (game->previousClear.linesCleared == 4) {
-            if (game->previousClear.isBackToBack == 1)
+            if (game->previousClear.isBackToBack == 1) {
                 soundEffect = SFX_BACKTOBACKQUAD;
-            else
+                rumblePattern(RUMBLE_QUAD_B2B, speed);
+            } else {
                 soundEffect = SFX_QUAD;
+                rumblePattern(RUMBLE_QUAD, speed);
+            }
             clearTypeText = "quad";
+            // rumblePattern(testQuad);
         } else if (game->previousClear.linesCleared == 3) {
             soundEffect = SFX_TRIPLE;
             clearTypeText = "triple";
+            rumblePattern(RUMBLE_TRIPLE, speed);
         } else if (game->previousClear.linesCleared == 2) {
             soundEffect = SFX_DOUBLE;
             clearTypeText = "double";
+            rumblePattern(RUMBLE_DOUBLE, speed);
         }
 
-        if (savefile->settings.clearText == 2 && clearTypeText != "")
-            floatingList.push_back(FloatText(clearTypeText));
+        if (savefile->settings.clearText == 2 && !clearTypeText.empty())
+            floatingList.emplace_back(clearTypeText);
 
         if (savefile->settings.announcer && soundEffect != -1)
             sfx(soundEffect);
@@ -346,26 +435,40 @@ void GameScene::checkSounds() {
             zoneFlash();
             refreshSkin = true;
             sfx(SFX_LEVELUPSOUND);
+            rumblePatternLowPri(RUMBLE_LEVEL_UP, speed);
         }
     } else if (game->sounds.tspin != 0) {
         int sound = 0;
         if (game->sounds.tspin == 1) {
             clearTypeText = "t-spin mini";
             sound = SFX_TSPINMINI;
+            rumblePattern(RUMBLE_TSPIN_MINI);
         } else {
             clearTypeText = "t-spin";
             sound = SFX_TSPIN;
+            rumblePattern(RUMBLE_TSPIN);
         }
 
         if (savefile->settings.announcer)
             sfx(sound);
 
         if (savefile->settings.clearText == 2)
-            floatingList.push_back(FloatText(clearTypeText));
+            floatingList.emplace_back(clearTypeText);
+    }
+
+    if (game->sounds.cascade) {
+        if (savefile->settings.clearText == 2) {
+            std::string cascadeText =
+                "cascade x" + std::to_string(game->sounds.cascade);
+            floatingList.emplace_back(cascadeText);
+        }
+
+        game->sounds.cascade = 0;
     }
 
     if (game->sounds.levelUp) {
         sfx(SFX_LEVELUPSOUND);
+        rumblePatternLowPri(RUMBLE_LEVEL_UP);
 
         if (savefile->settings.colors == 3) {
             int n = getClassicPalette();
@@ -379,34 +482,50 @@ void GameScene::checkSounds() {
         if (game->gameMode == MASTER || game->gameMode == DEATH) {
             maxClearTimer = game->maxClearDelay;
         }
+
+        if (((game->gameMode == MARATHON &&
+              game->subMode == 2) || // Tower Explore
+             (game->gameMode == ZEN && game->subMode == 2)) &&
+            (demo || savefile->settings.journey)) {
+            flashTimer = flashTimerMax;
+            setJourneyGraphics(savefile, game->linesCleared / 10);
+            setPalette();
+            zoneFlash();
+            refreshSkin = true;
+        }
     }
 
     if (game->sounds.initial) {
         sfx(SFX_INITIAL);
     }
 
-    std::string sectionText = "";
+    std::string sectionText;
 
     switch (game->sounds.section) {
     case -1:
         sectionText = "regret!!";
         sfx(SFX_REGRET);
+        rumblePattern(RUMBLE_REGRET);
         break;
     case 1:
         sectionText = "cool!!";
         sfx(SFX_COOL);
+        rumblePattern(RUMBLE_COOL);
         break;
     case 2:
         sfx(SFX_SECRET);
+        rumblePattern(RUMBLE_SECRET);
         break;
     }
 
-    if (sectionText.size() && savefile->settings.clearText == 2)
-        floatingList.push_back(FloatText(sectionText));
+    if (!sectionText.empty() && savefile->settings.clearText == 2)
+        floatingList.emplace_back(sectionText);
 
     if (game->sounds.disappear) {
         disappear();
     }
+
+    Position pos = gameLayout[(int)GameElements::FIELD];
 
     if (game->sounds.zone == 1) {
         clearText();
@@ -422,19 +541,19 @@ void GameScene::checkSounds() {
         savefile->settings.clearEffect = 2;
         setPalette();
         setClearEffect();
-        showBackground(0);
+        showBackground(peek);
 
         flashTimer = flashTimerMax;
         zoneFlash();
 
         for (int layer = 0; layer < 2; layer++) {
             for (int i = 0; i < 20; i++) {
-                setTile(25 + layer, 9, i, 0);
-                setTile(25, 20, i, 0);
+                setTile(25 + layer, pos.x / 8 - 1, pos.y / 8 + i, 0);
+                setTile(25, pos.x / 8 + 10, pos.y / 8 + i, 0);
             }
 
             for (int i = 0; i < 12; i++) {
-                setTile(25 + layer, 9 + i, 20, 0);
+                setTile(25 + layer, pos.x / 8 - 1 + i, pos.y / 8 + 20, 0);
             }
         }
 
@@ -462,7 +581,7 @@ void GameScene::checkSounds() {
         }
 
     } else if (game->sounds.zone == -1) {
-        aprintClearArea(10, 0, 10, 20);
+        aprintClearArea(pos.x / 8, pos.y / 8, 10, 20);
         resetZonePalette();
 
         flashTimer = flashTimerMax;
@@ -473,7 +592,8 @@ void GameScene::checkSounds() {
         fullMeterTimer = fullMeterAnimationLength;
     }
 
-    if (game->gameMode == MARATHON && game->subMode) {
+    if ((game->gameMode == MARATHON && game->subMode) ||
+        (game->gameMode == ZEN && game->subMode == 1)) {
         showFullMeter();
     }
 
@@ -488,6 +608,42 @@ void GameScene::checkSounds() {
         }
 
         refreshSkin = true;
+    }
+
+    if (game->sounds.towerScroll) {
+        sfx(SFX_TOWERSCROLL);
+        if (savefile->settings.clearText == 2)
+            floatingList.push_back(FloatText("Tower Scroll"));
+    }
+
+    const RumbleSequence currentRumble = rumbleGetCurrent();
+
+    bool doContinuousZoneRumble =
+        game->zoneTimer &&
+        (currentRumble == RUMBLE_NONE ||
+         (currentRumble >= RUMBLE_ZONE && currentRumble <= RUMBLE_ZONE_6));
+
+    if (doContinuousZoneRumble && savefile->settings.zoneRumbleMode == 1) {
+        switch (game->zonedLines) {
+        case 0 ... 3:
+            rumblePatternLowPri(RUMBLE_ZONE);
+            break;
+        case 4 ... 7:
+            rumblePatternLowPri(RUMBLE_ZONE_2);
+            break;
+        case 8 ... 11:
+            rumblePatternLowPri(RUMBLE_ZONE_3);
+            break;
+        case 12 ... 15:
+            rumblePatternLowPri(RUMBLE_ZONE_4);
+            break;
+        case 16 ... 19:
+            rumblePatternLowPri(RUMBLE_ZONE_5);
+            break;
+        default:
+            rumblePatternLowPri(RUMBLE_ZONE_6);
+            break;
+        }
     }
 
     game->resetSounds();
@@ -511,14 +667,17 @@ void showBackground(int offset) {
     const int clearTile =
         tileBuild(3, false, false, savefile->settings.lightMode);
 
+    Position pos = gameLayout[(int)GameElements::FIELD];
+
     if (!game->pawn.big) {
         for (int i = startY; i < game->lengthY && (i - 20 + offset) < 20; i++) {
             int y = i - 20 + offset;
 
             if (game->bitboard[i] == 0 &&
-                !(i < game->lengthY - 1 && game->bitboard[i + 1] != 0)) {
+                !((i < game->lengthY - 1 && game->bitboard[i + 1] != 0) ||
+                  game->bitboard[i - 1] != 0)) {
                 for (int j = 0; j < 10; j++)
-                    setTile(25, 10 + j, y, 0);
+                    setTile(25, pos.x / 8 + j, pos.y / 8 + y, 0);
                 continue;
             }
 
@@ -534,7 +693,7 @@ void showBackground(int offset) {
                 if (!b || game->lineClearArray[i] ||
                     game->disappearTimers[i][j] == 1) {
                     if (!showEdges) {
-                        setTile(25, 10 + j, y, 0);
+                        setTile(25, pos.x / 8 + j, pos.y / 8 + y, 0);
                         continue;
                     }
 
@@ -558,7 +717,7 @@ void showBackground(int offset) {
 
                     int count = (up << 3) + (left << 2) + (right << 1) + down;
 
-                    setTile(25, 10 + j, y,
+                    setTile(25, pos.x / 8 + j, pos.y / 8 + y,
                             tileBuild(edges[count] +
                                       (savefile->settings.lightMode * 0x1000)));
                     continue;
@@ -577,10 +736,11 @@ void showBackground(int offset) {
 
                 if (n != 8)
                     setTile(
-                        25, 10 + j, y,
+                        25, pos.x / 8 + j, pos.y / 8 + y,
                         tileBuild(offset, false, false, n * !game->zoneTimer));
                 else
-                    setTile(25, 10 + j, y, tileBuild(3, false, false, 0));
+                    setTile(25, pos.x / 8 + j, pos.y / 8 + y,
+                            tileBuild(3, false, false, 0));
             }
         }
 
@@ -594,20 +754,20 @@ void showBackground(int offset) {
             if (savefile->settings.clearDirection == 0) {
                 for (int j = 0; j < 5; j++) {
                     if (clearTimer < maxClearTimer - 10 + j * 2)
-                        setTile(25, 10 + j, y, clearTile);
+                        setTile(25, pos.x / 8 + j, pos.y / 8 + y, clearTile);
                 }
                 for (int j = 5; j < 10; j++) {
                     if (clearTimer < maxClearTimer - 10 + (9 - j) * 2)
-                        setTile(25, 10 + j, y, clearTile);
+                        setTile(25, pos.x / 8 + j, pos.y / 8 + y, clearTile);
                 }
             } else if (savefile->settings.clearDirection == 1) {
                 for (int j = 0; j < 5; j++) {
                     if (clearTimer < maxClearTimer - 10 + (4 - j) * 2)
-                        setTile(25, 10 + j, y, clearTile);
+                        setTile(25, pos.x / 8 + j, pos.y / 8 + y, clearTile);
                 }
                 for (int j = 5; j < 10; j++) {
                     if (clearTimer < maxClearTimer - 10 + (j - 5) * 2)
-                        setTile(25, 10 + j, y, clearTile);
+                        setTile(25, pos.x / 8 + j, pos.y / 8 + y, clearTile);
                 }
             }
         }
@@ -620,7 +780,7 @@ void showBackground(int offset) {
                 !(i / 2 < game->lengthY - 1 &&
                   game->bitboard[i / 2 + 1] != 0)) {
                 for (int j = 0; j < 10; j++)
-                    setTile(25, 10 + j, y, 0);
+                    setTile(25, pos.x / 8 + j, pos.y / 8 + y, 0);
                 continue;
             }
 
@@ -637,7 +797,7 @@ void showBackground(int offset) {
                 if (!b || game->lineClearArray[i / 2] ||
                     game->disappearTimers[i / 2][j / 2] == 1) {
                     if (!showEdges) {
-                        setTile(25, 10 + j, y, 0);
+                        setTile(25, pos.x / 8 + j, pos.y / 8 + y, 0);
                         continue;
                     }
 
@@ -665,7 +825,7 @@ void showBackground(int offset) {
 
                     int count = (up << 3) + (left << 2) + (right << 1) + down;
 
-                    setTile(25, 10 + j, y,
+                    setTile(25, pos.x / 8 + j, pos.y / 8 + y,
                             tileBuild(edges[count] +
                                       (savefile->settings.lightMode * 0x1000)));
                     continue;
@@ -684,10 +844,11 @@ void showBackground(int offset) {
 
                 if (n != 8)
                     setTile(
-                        25, 10 + j, y,
+                        25, pos.x / 8 + j, pos.y / 8 + y,
                         tileBuild(offset, false, false, n * !game->zoneTimer));
                 else
-                    setTile(25, 10 + j, y, tileBuild(3, false, false, 0));
+                    setTile(25, pos.x / 8 + j, pos.y / 8 + y,
+                            tileBuild(3, false, false, 0));
             }
         }
 
@@ -702,20 +863,24 @@ void showBackground(int offset) {
                 if (savefile->settings.clearDirection == 0) {
                     for (int j = 0; j < 5; j++) {
                         if (clearTimer < maxClearTimer - 10 + j * 2)
-                            setTile(25, 10 + j, y, clearTile);
+                            setTile(25, pos.x / 8 + j, pos.y / 8 + y,
+                                    clearTile);
                     }
                     for (int j = 5; j < 10; j++) {
                         if (clearTimer < maxClearTimer - 10 + (9 - j) * 2)
-                            setTile(25, 10 + j, y, clearTile);
+                            setTile(25, pos.x / 8 + j, pos.y / 8 + y,
+                                    clearTile);
                     }
                 } else if (savefile->settings.clearDirection == 1) {
                     for (int j = 0; j < 5; j++) {
                         if (clearTimer < maxClearTimer - 10 + (4 - j) * 2)
-                            setTile(25, 10 + j, y, clearTile);
+                            setTile(25, pos.x / 8 + j, pos.y / 8 + y,
+                                    clearTile);
                     }
                     for (int j = 5; j < 10; j++) {
                         if (clearTimer < maxClearTimer - 10 + (j - 5) * 2)
-                            setTile(25, 10 + j, y, clearTile);
+                            setTile(25, pos.x / 8 + j, pos.y / 8 + y,
+                                    clearTile);
                     }
                 }
             }
@@ -739,8 +904,8 @@ void showPawn() {
 
     sprite_unhide(pawnSprite, 0);
 
-    int* b = BlockEngine::getShape(game->activePiece, game->pawn.rotation,
-                                   game->rotationSystem);
+    uint16_t* b = BlockEngine::getShape(game->activePiece, game->pawn.rotation,
+                                        game->rotationSystem);
 
     clearSpriteTiles(16 * 7, 4, 4);
     for (int i = 0; i < 4; i++) {
@@ -791,6 +956,14 @@ void showPawn() {
         setPawnPalette(11, n, blend, false);
     }
 
+    Position pos = gameLayout[(int)GameElements::FIELD];
+
+    float smoothOffset = 0;
+    if (savefile->settings.smoothGravity &&
+        game->lockTimer == game->maxLockTimer && game->speed > 0) {
+        smoothOffset = (game->speedCounter - (int)game->speedCounter) * 8;
+    }
+
     if (!game->pawn.big) {
         if (game->pawn.y + peek < 16) {
             sprite_hide(pawnSprite);
@@ -799,11 +972,11 @@ void showPawn() {
 
         sprite_set_attr(pawnSprite, ShapeSquare, 2, 16 * 7, 11, 2);
         sprite_enable_mosaic(pawnSprite);
-        sprite_set_pos(pawnSprite,
-                       (10 + game->pawn.x) * 8 +
-                           push * savefile->settings.shake,
-                       (game->pawn.y - game->boardOffset + peek) * 8 +
-                           shake * savefile->settings.shake + peekShift);
+        sprite_set_pos(
+            pawnSprite,
+            pos.x + game->pawn.x * 8 + push * savefile->settings.shake,
+            pos.y + (game->pawn.y - game->boardOffset + peek) * 8 +
+                smoothOffset + shake * savefile->settings.shake + peekShift);
     } else {
         if ((game->pawn.y + peek) * 2 < 14) {
             sprite_hide(pawnSprite);
@@ -813,11 +986,12 @@ void showPawn() {
         sprite_enable_mosaic(pawnSprite);
         sprite_enable_affine(pawnSprite, 31, true);
         sprite_set_size(pawnSprite, 1 << 7, 31);
-        sprite_set_pos(pawnSprite,
-                       (10 + game->pawn.x * 2) * 8 +
-                           push * savefile->settings.shake,
-                       (game->pawn.y - game->boardOffset + peek) * 8 * 2 +
-                           shake * savefile->settings.shake + peekShift);
+        sprite_set_pos(
+            pawnSprite,
+            pos.x + (game->pawn.x * 2) * 8 + push * savefile->settings.shake,
+            pos.y + (game->pawn.y - game->boardOffset + peek) * 8 * 2 +
+                smoothOffset * 2 + shake * savefile->settings.shake +
+                peekShift);
     }
 }
 
@@ -878,8 +1052,8 @@ void showShadow() {
 
     sprite_unhide(pawnShadow, 0);
 
-    int* b = BlockEngine::getShape(game->activePiece, game->pawn.rotation,
-                                   game->rotationSystem);
+    uint16_t* b = BlockEngine::getShape(game->activePiece, game->pawn.rotation,
+                                        game->rotationSystem);
 
     clearSpriteTiles(16 * 8, 4, 4);
     for (int i = 0; i < 4; i++) {
@@ -911,6 +1085,8 @@ void showShadow() {
         setPawnPalette(10, n, 14 * bld, flip);
     }
 
+    Position pos = gameLayout[(int)GameElements::FIELD];
+
     if (!game->pawn.big) {
         if (game->pawn.y + peek < 16) {
             sprite_hide(pawnShadow);
@@ -922,9 +1098,9 @@ void showShadow() {
                                    savefile->settings.shadow == 7)),
                         10, 2);
         sprite_set_pos(pawnShadow,
-                       (10 + game->pawn.x) * 8 +
+                       pos.x + game->pawn.x * 8 +
                            push * savefile->settings.shake,
-                       (game->lowest() - game->boardOffset + peek) * 8 +
+                       pos.y + (game->lowest() - game->boardOffset + peek) * 8 +
                            shake * savefile->settings.shake + peekShift);
     } else {
         if ((game->pawn.y + peek) * 2 < 14) {
@@ -939,11 +1115,11 @@ void showShadow() {
         sprite_enable_affine(pawnShadow, 30, true);
         sprite_set_size(pawnShadow, 1 << 7, 30);
 
-        sprite_set_pos(pawnShadow,
-                       (10 + game->pawn.x * 2) * 8 +
-                           push * savefile->settings.shake,
-                       (game->lowest() - game->boardOffset + peek) * 2 * 8 +
-                           shake * savefile->settings.shake + peekShift);
+        sprite_set_pos(
+            pawnShadow,
+            pos.x + (game->pawn.x * 2) * 8 + push * savefile->settings.shake,
+            pos.y + (game->lowest() - game->boardOffset + peek) * 2 * 8 +
+                shake * savefile->settings.shake + peekShift);
     }
 }
 
@@ -952,16 +1128,18 @@ void showHold() {
     holdFrameSprite = &obj_buffer[115];
     OBJ_ATTR* background = &obj_buffer[116];
 
+    Position pos = gameLayout[(int)GameElements::HOLD];
+
     if (game->gameMode != CLASSIC && !game->zoneTimer) {
         sprite_unhide(holdFrameSprite, 0);
         sprite_set_attr(holdFrameSprite, ShapeSquare, 2, 512, 8, 3);
-        sprite_set_pos(holdFrameSprite, 4 * 8 + 7 + (push < 0) * push,
-                       9 * 8 - 2);
+        sprite_set_pos(holdFrameSprite, pos.x - 1 + (push < 0) * push,
+                       pos.y - 10);
 
         sprite_unhide(background, 0);
         sprite_set_attr(background, ShapeSquare, 2, 512 + 400, 8, 3);
         sprite_enable_blend(background);
-        sprite_set_pos(background, 4 * 8 + 7 + (push < 0) * push, 9 * 8 - 2);
+        sprite_set_pos(background, pos.x - 1 + (push < 0) * push, pos.y - 10);
     } else {
         sprite_hide(holdFrameSprite);
         sprite_hide(background);
@@ -994,9 +1172,8 @@ void showHold() {
                         palette * (game->zoneTimer == 0), 3);
 
         sprite_set_pos(
-            holdSprite, (5) * 8 + add * 3 + 3 + (push < 0) * push,
-            (10) * 8 -
-                3 * (game->held == PIECE_I && !(rs == ARS || rs == BARS)) +
+            holdSprite, pos.x + add * 3 + 3 + (push < 0) * push,
+            pos.y - 3 * (game->held == PIECE_I && !(rs == ARS || rs == BARS)) +
                 yoffset +
                 3 * ((rs == ARS || rs == BARS) && game->held == PIECE_I));
     } else {
@@ -1014,9 +1191,8 @@ void showHold() {
         sprite_set_size(holdSprite, size, 5);
 
         sprite_set_pos(
-            holdSprite, (5) * 8 + add * 3 + 3 - 4 + (push < 0) * push,
-            (10) * 8 -
-                3 * (game->held == PIECE_I && !(rs == ARS || rs == BARS)) +
+            holdSprite, pos.x + add * 3 + 3 - 4 + (push < 0) * push,
+            pos.y - 3 * (game->held == PIECE_I && !(rs == ARS || rs == BARS)) +
                 yoffset +
                 3 * ((rs == ARS || rs == BARS) && game->held == PIECE_I) - 4);
     }
@@ -1043,6 +1219,8 @@ void showQueue(bool offsetSpriteIndex) {
     for (int i = 0; i < 3; i++)
         background[i] = &obj_buffer[frameIndex + 3 + i];
 
+    Position pos = gameLayout[(int)GameElements::QUEUE];
+
     if (game->zoneTimer) {
         for (int i = 0; i < 3; i++) {
             sprite_hide(queueFrameSprites[i]);
@@ -1053,25 +1231,26 @@ void showQueue(bool offsetSpriteIndex) {
             sprite_unhide(queueFrameSprites[i], 0);
             sprite_set_attr(queueFrameSprites[i], ShapeSquare, 2,
                             512 + 16 + 16 * i, 8, 3);
-            sprite_set_pos(queueFrameSprites[i], 173 + (push > 0) * push,
-                           12 + 32 * i - (i * 9 * (5 - maxQueue)));
+            sprite_set_pos(queueFrameSprites[i], pos.x + (push > 0) * push,
+                           pos.y + 32 * i - (i * 9 * (5 - maxQueue)));
 
             sprite_unhide(background[i], 0);
             sprite_set_attr(background[i], ShapeSquare, 2, 512 + 416 + i * 16,
                             8, 3);
             sprite_enable_blend(background[i]);
-            sprite_set_pos(background[i], 173 + (push > 0) * push, 12 + 32 * i);
+            sprite_set_pos(background[i], pos.x + (push > 0) * push,
+                           pos.y + 32 * i);
         }
     } else {
         sprite_unhide(queueFrameSprites[0], 0);
         sprite_set_attr(queueFrameSprites[0], ShapeSquare, 2, 512, 8, 3);
         sprite_enable_mosaic(queueFrameSprites[0]);
-        sprite_set_pos(queueFrameSprites[0], 173 + (push > 0) * push, 12);
+        sprite_set_pos(queueFrameSprites[0], pos.x + (push > 0) * push, pos.y);
 
         sprite_unhide(background[0], 0);
         sprite_set_attr(background[0], ShapeSquare, 2, 512 + 416, 8, 3);
         sprite_enable_blend(background[0]);
-        sprite_set_pos(background[0], 173 + (push > 0) * push, 12);
+        sprite_set_pos(background[0], pos.x + (push > 0) * push, pos.y);
 
         for (int i = 1; i < 3; i++) {
             sprite_hide(queueFrameSprites[i]);
@@ -1081,18 +1260,18 @@ void showQueue(bool offsetSpriteIndex) {
 
 #ifdef TE
     if (flashTimer) {
-        for (int i = 0; i < 5; i++)
-            sprite_hide(queueSprites[i]);
+        for (auto& queueSprite : queueSprites)
+            sprite_hide(queueSprite);
         return;
     }
 #endif
 
-    int startX = 22 * 8 + 1;
+    int startX = pos.x + 4;
     const int skin = savefile->settings.skin;
     const int rs = game->rotationSystem;
 
     int yoffset =
-        4 * (maxQueue == 1) -
+        pos.y + 4 * (maxQueue == 1) -
         (6 * (rs != SRS && (skin >= 7 && !(skin == 9 || skin == 10))));
 
     for (int k = 0; k < 5; k++) {
@@ -1112,8 +1291,8 @@ void showQueue(bool offsetSpriteIndex) {
 
             sprite_set_pos(queueSprites[k],
                            startX + add * 3 + (push > 0) * push,
-                           (3 + (k * 3)) * 6 - 3 * (n == PIECE_I) + yoffset +
-                               8 * ((rs == ARS || rs == BARS) && n == PIECE_I));
+                           (1 + (k * 3)) * 6 - 3 * (n == PIECE_I) + yoffset +
+                               8 * ((rs == ARS || rs == BARS && n == PIECE_I)));
         } else {
             sprite_unhide(queueSprites[k], ATTR0_AFF);
             sprite_set_attr(queueSprites[k], ShapeSquare, 2, 16 * n,
@@ -1129,7 +1308,7 @@ void showQueue(bool offsetSpriteIndex) {
 
             sprite_set_pos(queueSprites[k],
                            startX + add * 3 + (push > 0) * push - 4,
-                           (3 + (k * 3)) * 6 - 3 * (rs != ARS && n == PIECE_I) -
+                           (1 + (k * 3)) * 6 - 3 * (rs != ARS && n == PIECE_I) -
                                4 + yoffset + 8 * (rs == BARS && n == PIECE_I));
         }
     }
@@ -1141,6 +1320,7 @@ bool GameScene::control() {
 
     key_poll();
 
+#ifndef MULTIBOOT
     if (demo && key_hit(KEY_FULL)) {
         if (key_hit(KEY_SELECT)) {
             if (botThinkingSpeed != 11) {
@@ -1158,17 +1338,18 @@ bool GameScene::control() {
             return true;
         }
     }
+#endif
 
     if (replaying && key_hit(KEY_FULL)) {
         exitGame = true;
 
-        stopSong();
+        stopMusic();
         playSongRandom(0);
 
         return true;
     }
 
-    Keys k = savefile->settings.keys;
+    GameKeys k = savefile->settings.keys;
     MenuKeys m = savefile->settings.menuKeys;
 
     if (handlingTest && key_hit(m.pause)) {
@@ -1188,7 +1369,7 @@ bool GameScene::control() {
     if (shouldPause && !multiplayer && !eventPauseTimer && !flashTimer) {
         sfx(SFX_MENUCONFIRM);
         paused = true;
-        pauseSong();
+        showTowerScrollIndicator();
         clearText();
         updateText();
     }
@@ -1273,7 +1454,9 @@ bool GameScene::control() {
         restartTimer = 0;
     }
 
-    if (key_hit(k.zone) && game->gameMode == MARATHON && game->subMode &&
+    if (key_hit(k.zone) &&
+        ((game->gameMode == MARATHON && game->subMode == 1) ||
+         (game->gameMode == ZEN && game->subMode == 1)) &&
         !game->zoneTimer) {
         game->activateZone(1);
     }
@@ -1347,31 +1530,42 @@ void GameScene::showText() {
     int gm = game->gameMode;
 
     if (gm == MARATHON || gm == ULTRA || gm == BLITZ || gm == CLASSIC ||
-        gm == ZEN) {
+        gm == ZEN || (gm == MARATHON && game->subMode == 2)) {
 
-        wordSprites[0].setText("Score");
-        wordSprites[0].show(9 * 8 - wordSprites[0].width, 3 * 8, 15);
+        if (gm == ZEN && game->subMode == 2) {
+            wordSprites[0].setText("Height");
+            wordSprites[0].show(9 * 8 - wordSprites[0].width, 3 * 8, 15);
 
-        int score = game->score;
-        std::string unit = "";
+            int height =
+                game->towerScrollCount + (game->lengthY - game->stackHeight);
 
-        if (savefile->settings.aspectRatio == 1) {
-            int unitCount = 0;
+            wordSprites[1].setText(std::to_string(height));
+            wordSprites[1].show(9 * 8 - wordSprites[1].width, 5 * 8, 15);
+        } else {
+            wordSprites[0].setText("Score");
+            wordSprites[0].show(9 * 8 - wordSprites[0].width, 3 * 8, 15);
 
-            while (score >= 1000000 && unitCount < 3) {
-                score /= 1000;
-                unit = units[unitCount++];
+            int score = game->score;
+            std::string unit = "";
+
+            if (savefile->settings.aspectRatio == 1) {
+                int unitCount = 0;
+
+                while (score >= 1000000 && unitCount < 3) {
+                    score /= 1000;
+                    unit = units[unitCount++];
+                }
             }
-        }
 
-        wordSprites[1].setText(std::to_string(score) + unit);
-        wordSprites[1].show(9 * 8 - wordSprites[1].width, 5 * 8, 15);
+            wordSprites[1].setText(std::to_string(score) + unit);
+            wordSprites[1].show(9 * 8 - wordSprites[1].width, 5 * 8, 15);
 
-        if (gm != ULTRA && gm != ZEN) {
-            wordSprites[2].setText("Level");
-            wordSprites[2].show(9 * 8 - wordSprites[2].width, 14 * 8, 15);
-            wordSprites[3].setTextNum(game->level);
-            wordSprites[3].show(9 * 8 - wordSprites[3].width, 15 * 8, 15);
+            if (gm != ULTRA && gm != ZEN) {
+                wordSprites[2].setText("Level");
+                wordSprites[2].show(9 * 8 - wordSprites[2].width, 14 * 8, 15);
+                wordSprites[3].setTextNum(game->level);
+                wordSprites[3].show(9 * 8 - wordSprites[3].width, 15 * 8, 15);
+            }
         }
 
     } else if (gm == TRAINING) {
@@ -1392,15 +1586,19 @@ void GameScene::showText() {
         if (gm == MASTER) {
             str = GameInfo::masterGrades[game->grade + game->coolCount];
 
+#ifndef MULTIBOOT
             status.gradeString = str;
             status.gradeIndex = game->grade + game->coolCount;
+#endif
         } else if (gm == DEATH) {
             const int index = game->level / 100 - game->regretCount;
 
             str = GameInfo::deathGrades[index];
 
+#ifndef MULTIBOOT
             status.gradeString = str;
             status.gradeIndex = index;
+#endif
         }
 
         wordSprites[1].setText(str);
@@ -1427,16 +1625,27 @@ void GameScene::showText() {
         wordSprites[4].show(9 * 8 - wordSprites[4].width, 18 * 8, 15);
     }
 
-    if (gm != BATTLE && gm != BLITZ && !(gm == SPRINT && game->subMode == 1) &&
+    if (gm != BATTLE && gm != BLITZ && gm != ZEN &&
+        !(gm == SPRINT && game->subMode == 1) &&
         !(gm == MASTER || gm == DEATH)) {
-        wordSprites[6].setText("Lines");
+
+        if ((gm == MARATHON && game->subMode == 2)) {
+            wordSprites[6].setText("Height");
+        } else {
+            wordSprites[6].setText("Lines");
+        }
+
         wordSprites[6].show(9 * 8 - wordSprites[6].width, 17 * 8, 15);
 
         int n = 0;
-        if (gm == DIG)
+        if (gm == DIG) {
             n = game->garbageCleared;
-        else
+        } else if (gm == MARATHON && game->subMode == 2) {
+            // Calculate Height = (Scrolls) + (Current Stack Height)
+            n = game->towerScrollCount + (game->lengthY - game->stackHeight);
+        } else {
             n = game->linesCleared;
+        }
 
         wordSprites[7].setTextNum(n);
         wordSprites[7].show(9 * 8 - wordSprites[7].width, 18 * 8, 15);
@@ -1464,10 +1673,25 @@ void GameScene::showText() {
         wordSprites[7].show(9 * 8 - wordSprites[7].width, 18 * 8, 15);
 
     } else if (gm == BATTLE || (gm == SPRINT && game->subMode == 1)) {
+#ifndef MULTIBOOT
         wordSprites[6].setText("Attack");
         wordSprites[6].show(9 * 8 - wordSprites[6].width, 17 * 8, 15);
+#endif
 
         wordSprites[7].setTextNum(game->linesSent);
+        wordSprites[7].show(9 * 8 - wordSprites[7].width, 18 * 8, 15);
+    } else if (gm == ZEN && (game->subMode == 0 || game->subMode == 1)) {
+        wordSprites[4].setText("Lines");
+        wordSprites[4].show(9 * 8 - wordSprites[4].width, 14 * 8, 15);
+
+        wordSprites[5].setTextNum(game->linesCleared);
+        wordSprites[5].show(9 * 8 - wordSprites[5].width, 15 * 8, 15);
+
+        wordSprites[6].setText("Total");
+        wordSprites[6].show(9 * 8 - wordSprites[6].width, 17 * 8, 15);
+
+        wordSprites[7].setTextNum(game->linesCleared +
+                                  savefile->boards.zenLines);
         wordSprites[7].show(9 * 8 - wordSprites[7].width, 18 * 8, 15);
     }
 
@@ -1495,14 +1719,12 @@ void showPPS() {
         pps = fxdiv(int2fx(game->pieceCounter), (t));
     }
 
-    std::string str = "";
-
-    str += std::to_string(fx2int(pps)) + ".";
+    std::string str = std::to_string(fx2int(pps)) + ".";
 
     int fractional = pps & 0xff;
     for (int i = 0; i < 2; i++) {
         fractional *= 10;
-        str += '0' + (fractional >> 8);
+        str += (char)('0' + (fractional >> 8));
         fractional &= 0xff;
     }
 
@@ -1521,30 +1743,23 @@ void GameScene::showComboStreak() {
 
     if (game->gameMode != CLASSIC && !game->zoneTimer) {
         if (game->comboCounter > 0) {
-            // aprint("Combo x", 21, clearTextHeight - 1);
             wordSprites[8].setText("Combo");
             wordSprites[8].show(21 * 8 + 4, (clearTextHeight - 1) * 8, 15);
 
-            // aprintf(game->comboCounter, 28, clearTextHeight - 1);
             wordSprites[9].setText("x" + std::to_string(game->comboCounter));
             wordSprites[9].show(21 * 8 + 4, (clearTextHeight) * 8, 15);
         } else {
-            // aprintClearArea(20, clearTextHeight - 1, 10, 1);
             wordSprites[8].hide();
             wordSprites[9].hide();
         }
 
         if (game->b2bCounter > 0) {
-            // aprint("Streak", 22, clearTextHeight + 1);
             wordSprites[10].setText("Streak");
             wordSprites[10].show(21 * 8 + 4, (clearTextHeight + 2) * 8, 15);
 
-            // aprint("x", 24, clearTextHeight + 2);
-            // aprintf(game->b2bCounter + 1, 25, clearTextHeight + 2);
             wordSprites[11].setText("x" + std::to_string(game->b2bCounter));
             wordSprites[11].show(21 * 8 + 4, (clearTextHeight + 3) * 8, 15);
         } else {
-            // aprintClearArea(20, clearTextHeight + 1, 10, 2);
             wordSprites[10].hide();
             wordSprites[11].hide();
         }
@@ -1575,7 +1790,7 @@ void showClearText() {
                 aprint(text, 15 - text.size() / 2, 15 - height);
 
             } else {
-                std::size_t pos = text.find(" ");
+                std::size_t pos = text.find(' ');
 
                 if (pos != std::string::npos) {
                     // aprint("            ", 9, 15 - height);
@@ -1597,7 +1812,7 @@ void showClearText() {
 }
 
 void gameLoop() {
-    changeScene(new GameScene(), Transitions::FADE);
+    changeScene([]() { return new GameScene(); }, Transitions::FADE);
 
     exitGame = false;
 }
@@ -1633,8 +1848,9 @@ void addGlow(BlockEngine::Drop location) {
         }
 
         if (game->previousClear.isBackToBack == 1)
-            effectList.push_back(Effect(1 + (game->previousClear.isTSpin != 0),
-                                        xCenter, location.endY));
+            effectList.emplace_back(
+                Effect(1 + (game->previousClear.isTSpin != 0), xCenter,
+                       location.endY));
 
         for (int i = max(location.startY, 0); i < location.endY && i < 20; i++)
             memset32_fast(&current[i + 1][1], 2048, 10);
@@ -1651,13 +1867,16 @@ void addGlow(BlockEngine::Drop location) {
 }
 
 void clearGlow() {
-    for (int i = 0; i < 20; i++)
+    for (auto& i : glow)
         for (int j = 0; j < 10; j++)
-            glow[i][j] = 0;
+            i[j] = 0;
     drawGrid();
 }
 
 void GameScene::countdown() {
+    if (game->gameMode == BATTLE)
+        clearEnemyBoard();
+
     int timer = 0;
     const int timerMax = 120;
 
@@ -1678,6 +1897,11 @@ void GameScene::countdown() {
     showShadow();
     showSpawn();
     showZoneMeter();
+    showGoalLine();
+
+#if defined(PC) || defined(ANDROID) || defined(PORTMASTER)
+    showBattery();
+#endif
 
     showSprites(128);
 
@@ -1688,33 +1912,108 @@ void GameScene::countdown() {
 
     paused = true;
 
+    GameKeys k = savefile->settings.keys;
+    MenuKeys m = savefile->settings.menuKeys;
+
+    bool interrupted = false;
+
     while (closed() && timer++ < timerMax - 1) {
         canDraw = true;
         vsync();
         key_poll();
+        MatchmakingQueue::update();
+        if (MatchmakingQueue::blocksSceneUpdate()) {
+            paused = false;
+            return;
+        }
+
+        if (!multiplayer && !replaying && !interrupted && !demo &&
+            savefile->settings.interruptCountdown &&
+            (timer < 2 * timerMax / 3) &&
+            (key_hit(k.rotateCW) || key_hit(k.rotateCCW) ||
+             key_hit(k.rotate180))) {
+            interrupted = true;
+            timer = timerMax - 30;
+            sfx(SFX_GO);
+        } else if (key_hit(KEY_FULL & ~(KEY_SELECT))) {
+            if (demo) {
+                exitGame = true;
+                demo = false;
+                break;
+            } else if (!multiplayer && savefile->settings.interruptCountdown &&
+                       key_hit(m.pause)) { // TODO maybe add the
+                                           // n3ds::wasAppPaused check here too?
+                sfx(SFX_MENUCONFIRM);
+                paused = true;
+                clearText();
+                updateText();
+                preventLayeredCountdowns = true;
+
+                if (pauseMenu()) {
+                    paused = false;
+                    preventLayeredCountdowns = false;
+                    return;
+                } else {
+                    timer = 0;
+                    paused = true;
+                    preventLayeredCountdowns = false;
+                    clearText();
+                    updateText();
+
+                    // drawFrame(0);
+                    // if (game->zoneTimer)
+                    //     frameSnow(0);
+                    //
+                    // showBackground(0);
+                    // resetSmallText();
+                    // clearText();
+                    // setSmallTextArea(110, 3, 7, 9, 10);
+                    // showText();
+
+                    showTimer();
+                    showQueue(0);
+                    showHold();
+                    showPawn();
+                    showShadow();
+                    showSpawn();
+                    showZoneMeter();
+                    showGoalLine();
+
+                    showSprites(128);
+
+                    if (!game->zoneTimer)
+                        gradient(1);
+
+                    showBackground(0);
+                }
+            }
+        }
+
+        Position pos = gameLayout[(int)GameElements::FIELD];
 
         if (timer < timerMax / 3) {
-            aprint("READY?", 12, 10);
+            aprint("READY?", pos.x / 8 + 2, pos.y / 8 + 10);
             if (timer == 1 && savefile->settings.announcer) {
                 sfx(SFX_READY);
             }
         } else if (timer < 2 * timerMax / 3) {
-            aprint("READY?", 12, 10);
+            aprint("READY?", pos.x / 8 + 2, pos.y / 8 + 10);
             if ((key_is_down(KEY_L) && key_is_down(KEY_R)) ||
                 key_is_down(savefile->settings.menuKeys.reset)) {
                 playAgain = true;
                 break;
             }
         } else {
-            aprint("  GO  ", 12, 10);
-            if (timer == 2 * timerMax / 3 && savefile->settings.announcer)
+            aprint("  GO  ", pos.x / 8 + 2, pos.y / 8 + 10);
+            if (timer == 2 * timerMax / 3 && savefile->settings.announcer &&
+                !interrupted)
                 sfx(SFX_GO);
         }
 #ifdef GBA
-        if (multiplayer) {
-            linkConnection->sync();
-            if (linkConnection->playerCount() != initialPlayerCount)
-                return;
+        if (multiplayerLink->active && !multiplayerLink->sync() &&
+            multiplayer) {
+            clearText();
+            break;
         }
 #endif
     }
@@ -1729,8 +2028,6 @@ void GameScene::countdown() {
     if (replaying) {
         replayControl();
     } else {
-        Keys k = savefile->settings.keys;
-
         if (key_is_down(k.hold))
             game->hold(1);
         if (key_is_down(k.rotateCW))
@@ -1741,6 +2038,7 @@ void GameScene::countdown() {
             game->rotateTwice(1);
         if (key_is_down(k.hardDrop))
             game->keyDrop(1);
+
         if (key_is_down(k.moveLeft)) {
             game->keyLeft(1);
         } else if (key_is_down(k.moveRight)) {
@@ -1768,11 +2066,14 @@ void screenShake() {
     setLayerScroll(1, -push, -(shake + peekShift));
     setLayerScroll(2, -push, -(shake + peekShift));
 
-    enableLayerWindow(1, 0, shake, 240, 160 + shake, false);
-    enableLayerWindow(2, 0, shake, 240, 160 + shake, false);
+    Position pos = gameLayout[(int)GameElements::FIELD];
+
+    enableLayerWindow(1, 0, pos.y + shake, 240, pos.y + 160 + shake, false);
+    enableLayerWindow(2, 0, pos.y + shake, 240, pos.y + 160 + shake, false);
 
 #if defined(TE) || defined(N3DS)
-    setSpriteMaskRegion(shake);
+    // allows for partially obsured ghost piece during peek
+    setSpriteMaskRegion(pos.y + shake);
 #endif
 
     if (savefile->settings.screenShakeType == 0) {
@@ -1826,23 +2127,28 @@ void drawFrame(int layer) {
     if (game->zoneTimer)
         p = 0;
 
+    Position pos = gameLayout[(int)GameElements::FIELD];
+
     if (layer >= 0) {
         for (int i = 0; i < 20; i++) {
             for (int j = 0; j < 2; j++) {
-                setTile(l, j * 11 + 9, i, tileBuild(0x4, (j > 0), false, p));
+                setTile(l, j * 11 + (pos.x) / 8 - 1, pos.y / 8 + i,
+                        tileBuild(0x4, (j > 0), false, p));
             }
         }
 
 #if defined(TE) || defined(N3DS)
 
         if (!game->zoneTimer) {
-            setTile(l, 20, 20,
-                    tileBuild(29, true, true, p)); // right bottom frame corner
-            setTile(l, 9, 20,
+            setTile(l, (pos.x) / 8 - 1, pos.y / 8 + 20,
                     tileBuild(29, false, true, p)); // left bottom frame corner
+            setTile(l, (pos.x) / 8 + 10, pos.y / 8 + 20,
+                    tileBuild(29, true, true, p)); // right bottom frame corner
 
+            // lower frame
             for (int i = 0; i < 10; i++)
-                setTile(l, 10 + i, 20, tileBuild(28, false, true, p));
+                setTile(l, pos.x / 8 + i, pos.y / 8 + 20,
+                        tileBuild(28, false, true, p));
         }
 
 #endif
@@ -1859,8 +2165,9 @@ void drawFrame(int layer) {
             OBJ_ATTR* frameSprite = &obj_buffer[77 + i];
             sprite_unhide(frameSprite, 0);
             sprite_set_attr(frameSprite, ShapeTall, 1, 200 + i * 4, p, 1);
-            sprite_set_pos(frameSprite, 9 * 8 + push * savefile->settings.shake,
-                           i * 32 + frameShake);
+            sprite_set_pos(frameSprite,
+                           pos.x - 8 + push * savefile->settings.shake,
+                           pos.y + i * 32 + frameShake);
         }
 
         // right
@@ -1870,8 +2177,8 @@ void drawFrame(int layer) {
             sprite_set_attr(frameSprite, ShapeTall, 1, 220 + i * 4, p, 1);
             sprite_enable_flip(frameSprite, true, false);
             sprite_set_pos(frameSprite,
-                           20 * 8 + push * savefile->settings.shake,
-                           i * 32 + frameShake);
+                           pos.x + 10 * 8 + push * savefile->settings.shake,
+                           pos.y + i * 32 + frameShake);
         }
 
         // bottom
@@ -1881,14 +2188,16 @@ void drawFrame(int layer) {
             sprite_set_attr(frameSprite, ShapeWide, 1, 240 + i * 4, p, 1);
             sprite_enable_flip(frameSprite, false, true);
             sprite_set_pos(frameSprite,
-                           9 * 8 + i * 32 + push * savefile->settings.shake,
-                           20 * 8 + frameShake);
+                           pos.x - 8 + i * 32 + push * savefile->settings.shake,
+                           pos.y + 20 * 8 + frameShake);
         }
     }
 
     progressBar(layer);
 
     drawGrid();
+
+    showTowerScrollIndicator();
 }
 
 const u8 queueBGLengths[5] = {32, 42, 60, 78, 96};
@@ -1987,7 +2296,7 @@ void drawFrameBackgrounds() {
 
 INLINE int prep(int n) { return min(clamp((n + 500) / 8, 0, 255) / 16, 14); }
 
-IWRAM_CODE void updateGrid() {
+void updateGrid() {
     for (int i = 1; i < 21; i++) {
         for (int j = 1; j < 11; j++) {
             current[i][j] = (previous[i - 1][j] + previous[i + 1][j] +
@@ -2001,7 +2310,7 @@ IWRAM_CODE void updateGrid() {
 }
 
 void drawGrid() {
-    std::list<Effect>::iterator index = effectList.begin();
+    auto index = effectList.begin();
 
     for (int i = 0; i < (int)effectList.size() && (savefile->settings.effects);
          i++) {
@@ -2009,9 +2318,9 @@ void drawGrid() {
             switch (index->type) {
             case 0:
                 if (index->timer % glowDuration == 0) {
-                    for (int i = 0; i < 20; i++)
+                    for (auto& i : glow)
                         for (int j = 0; j < 10; j++)
-                            glow[i][j] = glowDuration;
+                            i[j] = glowDuration;
                 }
                 break;
             case 1:
@@ -2087,12 +2396,14 @@ void drawGrid() {
 
     bool wrap = false;
 
+    Position pos = gameLayout[(int)GameElements::FIELD];
+
 #ifdef GBA
-    setTiles(26, 31 * 32 + 10, 10,
+    setTiles(26, 31 * 32 + pos.x / 8, pos.y / 8 + 10,
              tileBuild(gridTile, false, false,
                        palOffset *
                            (savefile->settings.lightMode && !game->zoneTimer)));
-    setTiles(26, 20 * 32 + 10, 10,
+    setTiles(26, 20 * 32 + pos.x / 8, pos.y / 8 + 10,
              tileBuild(gridTile, false, false,
                        palOffset *
                            (savefile->settings.lightMode && !game->zoneTimer)));
@@ -2113,15 +2424,17 @@ void drawGrid() {
                         glow[i][j]--;
 
                     if (peekValue)
-                        setTile(26, 10 + j, i + ((wrap && i < 0) ? 32 : 0),
+                        setTile(26, pos.x / 8 + j,
+                                pos.y / 8 + i + ((wrap && i < 0) ? 32 : 0),
                                 tileBuild(gridTile, false, false, 15));
                     else
-                        setTile(26, 10 + j, (32 + i) & 31, t);
+                        setTile(26, pos.x / 8 + j, pos.y / 8 + (32 + i) & 31,
+                                t);
                 } else if (glow[i][j] == 0 || !savefile->settings.effects) {
-                    setTile(26, 10 + j, i, t);
+                    setTile(26, pos.x / 8 + j, pos.y / 8 + i, t);
                 } else if (i >= 0 && glow[i][j] > glowDuration) {
                     glow[i][j]--;
-                    setTile(26, 10 + j, i, t);
+                    setTile(26, pos.x / 8 + j, pos.y / 8 + i, t);
                 } else if (i >= 0 && glow[i][j] > 0) {
                     glow[i][j]--;
                     int color = 0;
@@ -2132,7 +2445,7 @@ void drawGrid() {
                     else if (glow[i][j] >= glowDuration * 1 / 4)
                         color = 1;
                     setTile(
-                        26, 10 + j, i,
+                        26, pos.x / 8 + j, pos.y / 8 + i,
                         tileBuild(gridTile, false, false,
                                   color + (palOffset) *
                                               (savefile->settings.lightMode &&
@@ -2144,10 +2457,10 @@ void drawGrid() {
         for (int i = -2; i < 20; i++) {
             for (int j = 0; j < 10; j++) {
                 if (i < peekAmount)
-                    setTile(26, j + 10, i,
+                    setTile(26, j + pos.x / 8, pos.y / 8 + i,
                             tileBuild(gridTile, false, false, 15));
                 else
-                    setTile(26, j + 10, i,
+                    setTile(26, j + pos.x / 8, pos.y / 8 + i,
                             tileBuild(gridTile, false, false,
                                       prep(current[i + 1][j + 1])));
             }
@@ -2156,7 +2469,8 @@ void drawGrid() {
 }
 
 void progressBar(int layer) {
-    if (game == nullptr || game->goal == 0 || game->zoneTimer)
+    if (game == nullptr || game->goal == 0 || game->zoneTimer ||
+        (game->gameMode == ZEN && game->subMode == 2))
         return;
 
     int l = 25 + layer;
@@ -2164,7 +2478,9 @@ void progressBar(int layer) {
     int current = 0;
     int max = game->goal;
 
-    if (game->gameMode == DIG)
+    if (game->gameMode == MARATHON && game->subMode == 2)
+        current = game->towerScrollCount + (game->lengthY - game->stackHeight);
+    else if (game->gameMode == DIG)
         current = game->garbageCleared;
     else if (game->gameMode == ULTRA || game->gameMode == BLITZ)
         current = game->timer;
@@ -2173,15 +2489,17 @@ void progressBar(int layer) {
     else if (game->gameMode != SURVIVAL)
         current = game->linesCleared;
 
+    Position pos = gameLayout[(int)GameElements::FIELD];
+
     if (game->gameMode != BATTLE) {
-        showBar(current, max, 20, 8, layer);
+        showBar(current, max, pos.x / 8 + 10, 8, layer);
 
         if (layer >= 0) {
-            setTile(
-                l, 20, 20,
-                tileBuild(33, false, false, 8)); // right bottom frame corner
-            setTile(l, 9, 20,
+            setTile(l, pos.x / 8 - 1, pos.y / 8 + 20,
                     tileBuild(29, false, true, 8)); // left bottom frame corner
+            setTile(
+                l, pos.x / 8 + 10, pos.y / 8 + 20,
+                tileBuild(33, false, false, 8)); // right bottom frame corner
         } else {
 
             u32* src = (u32*)sprite42tiles_bin;
@@ -2197,22 +2515,10 @@ void progressBar(int layer) {
         if (++attackFlashTimer > attackFlashMax)
             attackFlashTimer = 0;
 
-        int p = 8;
-
-        if (layer < 0)
-            p += 16;
-
-        if (attackFlashTimer < attackFlashMax / 2) {
-            setPaletteColor(p, 4, 0x421f, 1);
-        } else {
-            setPaletteColor(p, 4, 0x7fff, 1);
-        }
-
-        // attack bar
-        showBar(game->getIncomingGarbage(), 20, 9, 8, layer);
+        showAttackBar(game->garbageQueue, 20, pos.x / 8 - 1, 8, layer);
 
         if (layer >= 0) {
-            setTile(l, 9, 20,
+            setTile(l, pos.x / 8 - 1, pos.y / 8 + 20,
                     tileBuild(33, true, false, 8)); // left bottom frame corner
         } else {
             u32* src = (u32*)sprite54tiles_bin;
@@ -2241,6 +2547,8 @@ void showBar(int current, int max, int x, int palette, int layer) {
     int edge = pixels - segments * 8 + 1 * (segments != 0);
     int t = 0;
 
+    Position pos = gameLayout[(int)GameElements::FIELD];
+
     if (layer >= 0) {
         // top
         t = 6;
@@ -2263,7 +2571,7 @@ void showBar(int current, int max, int x, int palette, int layer) {
             t = 8;
         }
 
-        setTile(l, x, 0, tileBuild(t, false, false, palette));
+        setTile(l, x, pos.y / 8, tileBuild(t, false, false, palette));
 
         // bottom
         t = 8;
@@ -2287,7 +2595,7 @@ void showBar(int current, int max, int x, int palette, int layer) {
             }
         }
 
-        setTile(l, x, 19, tileBuild(t, false, true, palette));
+        setTile(l, x, pos.y / 8 + 19, tileBuild(t, false, true, palette));
 
         // middle
         for (int i = 1; i < 19; i++) {
@@ -2305,7 +2613,7 @@ void showBar(int current, int max, int x, int palette, int layer) {
                 }
             }
 
-            setTile(l, x, i, tileBuild(t, false, false, palette));
+            setTile(l, x, pos.y / 8 + i, tileBuild(t, false, false, palette));
         }
     } else {
         TILE temp;
@@ -2392,6 +2700,300 @@ void showBar(int current, int max, int x, int palette, int layer) {
     }
 }
 
+static inline u32 rowInteriorFill(int nibble) {
+    if (nibble == 0)
+        return 0x13000032;
+    return (u32)(0x13000032 | (nibble << 20) | (nibble << 16) | (nibble << 12) |
+                 (nibble << 8));
+}
+
+static inline u32 roundedShoulderFill(int nibble) {
+    if (nibble == 0)
+        return 0x13300332;
+    return (u32)(0x13300332 | (nibble << 16) | (nibble << 12));
+}
+
+static inline int attackZoneNibble(int zone) {
+    if (zone == 0)
+        return 0;
+    if (zone == 1)
+        return 5;
+    return 4;
+}
+
+void showAttackBar(const std::list<Garbage>& garbage, int max, int x,
+                   int palette, int layer) {
+    static std::vector<int> cachedIds;
+    static std::vector<int> cachedAmounts;
+    static bool lastWasEmpty = true;
+    static int lastLayer = 0;
+
+    bool flashOn = (attackFlashTimer < attackFlashMax / 2);
+    int p = 8 + (layer < 0 ? 16 : 0);
+    setPaletteColor(p, 4, 0x7fff, 1);
+    setPaletteColor(p, 5, flashOn ? 0x7fff : 0x001f, 1);
+
+    bool emptyNow = garbage.empty();
+
+    // Skip rendering if nothing changed
+    if (lastWasEmpty == emptyNow && layer == lastLayer) {
+        if (!emptyNow) {
+            if (garbage.size() == cachedIds.size()) {
+                bool same = true;
+                size_t i = 0;
+                for (auto it = garbage.begin(); it != garbage.end();
+                     ++it, ++i) {
+                    if (it->id != cachedIds[i] ||
+                        it->amount != cachedAmounts[i]) {
+                        same = false;
+                        break;
+                    }
+                }
+                if (same)
+                    return;
+            }
+        }
+    }
+
+    lastWasEmpty = emptyNow;
+    lastLayer = layer;
+    cachedIds.clear();
+    cachedAmounts.clear();
+
+    for (auto it : garbage) {
+        cachedIds.push_back(it.id);
+        cachedAmounts.push_back(it.amount);
+    }
+
+    if (garbage.empty()) {
+        Position pos = gameLayout[(int)GameElements::FIELD];
+        int l = 25 + layer;
+
+        if (layer >= 0) {
+            int baseY = pos.y / 8;
+            setTile(l, x, baseY, tileBuild(6, false, false, palette));
+            for (int i = 1; i < 19; i++)
+                setTile(l, x, baseY + i, tileBuild(7, false, false, palette));
+            setTile(l, x, baseY + 19, tileBuild(6, false, true, palette));
+        } else {
+            int base = 200 + (x > 9) * 20;
+            setSpriteTile(base, 0, 0, 1, &sprite8tiles_bin[32 * 0]);
+            for (int i = 1; i < 19; i++)
+                setSpriteTile(base + (i / 4) * 4, 0, i % 4, 1,
+                              &sprite8tiles_bin[32 * 1]);
+            setSpriteTile(base + 16, 0, 3, 1, &sprite8tiles_bin[32 * 6]);
+        }
+        return;
+    }
+
+    u8 pixelZone[160];
+    int gp = 0;
+    u8 zone = 1;
+    for (auto it = garbage.begin(); it != garbage.end() && gp < 158;
+         ++it, ++zone) {
+        int pixelCount = it->amount * 8;
+        if (gp + pixelCount > 158)
+            pixelCount = 158 - gp;
+        for (int k = 0; k < pixelCount; k++)
+            pixelZone[gp++] = zone;
+        auto next = it;
+        ++next;
+        if (next != garbage.end() && gp < 158)
+            pixelZone[gp++] = 0;
+    }
+    for (int k = gp; k < 160; k++)
+        pixelZone[k] = 0;
+
+    int totalPixelFill = gp;
+    int current = min((totalPixelFill * 20) / 158, 20);
+
+    int segments = current;
+    int pixels = (current * 158) / 20;
+    int edge = pixels - segments * 8 + (segments != 0 ? 1 : 0);
+
+    auto getZone = [&](int ti, int r) -> int {
+        int idx = (19 - ti) * 8 + (7 - r);
+        if (idx < 0 || idx >= 158)
+            return 0;
+        return pixelZone[idx];
+    };
+
+    auto isUniform = [&](int ti, int startRow, int endRow,
+                         int* outZone) -> bool {
+        int first = getZone(ti, startRow);
+        *outZone = first;
+        for (int r = startRow + 1; r <= endRow; r++) {
+            if (getZone(ti, r) != first)
+                return false;
+        }
+        return first != 0;
+    };
+
+    int l = 25 + layer;
+    int t = 0;
+    Position pos = gameLayout[(int)GameElements::FIELD];
+
+    if (layer >= 0) {
+        int baseY = pos.y / 8;
+
+        // Top tile (tile 0)
+        int tileZone;
+        bool uni = isUniform(0, 2, 7, &tileZone);
+
+        t = 6;
+        if (uni) {
+            if (segments == 19 && edge != 0)
+                t = 10;
+            else if (segments >= 20)
+                t = 8;
+        } else if (segments == 19 && edge != 0)
+            t = 10;
+        else if (segments >= 20)
+            t = 8;
+
+        setTile(l, x, baseY, tileBuild(t, false, false, palette));
+        if (!uni || tileZone == 1) {
+            int shoulderNibble = attackZoneNibble(getZone(0, 2));
+            setTileRow(0, t, 1, roundedShoulderFill(shoulderNibble));
+            for (int r = 2; r < 8; r++) {
+                int nibble = attackZoneNibble(getZone(0, r));
+                setTileRow(0, t, r, rowInteriorFill(nibble));
+            }
+        }
+
+        // Bottom tile (tile 19)
+        uni = isUniform(19, 0, 6, &tileZone);
+
+        t = 8;
+        if (!uni || tileZone == 0) {
+            if (segments == 0) {
+                t = 6;
+                if (edge != 0)
+                    t = 10;
+            }
+        }
+
+        setTile(l, x, baseY + 19, tileBuild(t, false, true, palette));
+        if (!uni || tileZone == 1) {
+            for (int r = 0; r < 7; r++) {
+                int nibble = attackZoneNibble(getZone(19, r));
+                int sourceRow = 7 - r;
+                u32 row = r == 6 ? roundedShoulderFill(nibble)
+                                 : rowInteriorFill(nibble);
+                setTileRow(0, t, sourceRow, row);
+            }
+        }
+
+        // Middle tiles (1..18)
+        for (int i = 1; i < 19; i++) {
+            uni = isUniform(i, 0, 7, &tileZone);
+
+            t = 9;
+            if (!uni || tileZone == 0) {
+                if (19 - i > segments)
+                    t = 7;
+                else if (19 - i == segments)
+                    t = 11;
+            }
+
+            setTile(l, x, baseY + i, tileBuild(t, false, false, palette));
+            if (!uni || tileZone == 1) {
+                for (int r = 0; r < 8; r++) {
+                    int z = getZone(i, r);
+                    if (z == 0)
+                        setTileRow(0, t, r, rowInteriorFill(0));
+                    else if (z == 1)
+                        setTileRow(0, t, r, rowInteriorFill(5));
+                }
+            }
+        }
+    } else {
+        // Sprite path
+        int base = 200 + (x > 9) * 20;
+        TILE temp;
+
+        // Top tile (tile 0)
+        int spriteZone;
+        bool uni = isUniform(0, 2, 7, &spriteZone);
+
+        if (uni) {
+            if (segments == 19 && edge != 0)
+                memcpy32_fast(&temp, &sprite8tiles_bin[32 * 4], 8);
+            else if (segments >= 20)
+                memcpy32_fast(&temp, &sprite8tiles_bin[32 * 2], 8);
+            else
+                memcpy32_fast(&temp, &sprite8tiles_bin[32 * 0], 8);
+        } else if (segments == 19 && edge != 0)
+            memcpy32_fast(&temp, &sprite8tiles_bin[32 * 4], 8);
+        else if (segments >= 20)
+            memcpy32_fast(&temp, &sprite8tiles_bin[32 * 2], 8);
+        else
+            memcpy32_fast(&temp, &sprite8tiles_bin[32 * 0], 8);
+
+        if (!uni || spriteZone == 1) {
+            int shoulderNibble = attackZoneNibble(getZone(0, 2));
+            temp.data[1] = roundedShoulderFill(shoulderNibble);
+            for (int r = 2; r < 8; r++) {
+                int nibble = attackZoneNibble(getZone(0, r));
+                temp.data[r] = rowInteriorFill(nibble);
+            }
+        }
+        setSpriteTile(base, 0, 0, 1, &temp);
+
+        // Bottom tile (tile 19)
+        uni = isUniform(19, 0, 6, &spriteZone);
+
+        if (uni) {
+            if (segments == 0 && edge != 0)
+                memcpy32_fast(&temp, &sprite8tiles_bin[32 * 8], 8);
+            else if (segments == 0)
+                memcpy32_fast(&temp, &sprite8tiles_bin[32 * 6], 8);
+            else
+                memcpy32_fast(&temp, &sprite8tiles_bin[32 * 7], 8);
+        } else if (segments == 0 && edge != 0)
+            memcpy32_fast(&temp, &sprite8tiles_bin[32 * 8], 8);
+        else if (segments == 0)
+            memcpy32_fast(&temp, &sprite8tiles_bin[32 * 6], 8);
+        else
+            memcpy32_fast(&temp, &sprite8tiles_bin[32 * 7], 8);
+
+        if (!uni || spriteZone == 1) {
+            for (int r = 0; r < 7; r++) {
+                int nibble = attackZoneNibble(getZone(19, r));
+                temp.data[r] = r == 6 ? roundedShoulderFill(nibble)
+                                      : rowInteriorFill(nibble);
+            }
+        }
+        setSpriteTile(base + 16, 0, 3, 1, &temp);
+
+        // Middle tiles (1..18)
+        for (int i = 1; i < 19; i++) {
+            uni = isUniform(i, 0, 7, &spriteZone);
+
+            if (uni) {
+                memcpy32_fast(&temp, &sprite8tiles_bin[32 * 3], 8);
+            } else if (19 - i > segments) {
+                memcpy32_fast(&temp, &sprite8tiles_bin[32 * 1], 8);
+            } else if (19 - i == segments) {
+                memcpy32_fast(&temp, &sprite8tiles_bin[32 * 5], 8);
+            } else {
+                memcpy32_fast(&temp, &sprite8tiles_bin[32 * 3], 8);
+            }
+
+            if (!uni || spriteZone == 1) {
+                for (int r = 0; r < 8; r++) {
+                    int z = getZone(i, r);
+                    if (z == 0)
+                        temp.data[r] = rowInteriorFill(0);
+                    else if (z == 1)
+                        temp.data[r] = rowInteriorFill(5);
+                }
+            }
+            setSpriteTile(base + (i / 4) * 4, 0, i % 4, 1, &temp);
+        }
+    }
+}
+
 void showBestMove() {
     List moveList = game->previousBest;
 
@@ -2431,10 +3033,6 @@ bool checkDiagonal(uint32_t key) {
 }
 
 void showPlaceEffect() {
-#ifdef TE
-    return;
-#endif
-
     const int tileStart = 512 - 32 * 3;
 
     for (int i = 0; i < 3; i++)
@@ -2459,9 +3057,7 @@ void showPlaceEffect() {
         switch (it->piece) {
         case 0:
             loadSpriteTiles(tileStart + 32 * i, placeEffectTiles[n], 8, 3);
-            // memcpy32_fast(&tile_mem[5][138 + 32 *
-            // i],placeEffectTiles[n],size/2);
-            if (game->rotationSystem == NRS) {
+            if (game->rotationSystem == NRS || game->rotationSystem == SDRS) {
                 if (r % 2 == 1)
                     r = 1;
                 else
@@ -2475,11 +3071,12 @@ void showPlaceEffect() {
             break;
         case 1:
             loadSpriteTiles(tileStart + 32 * i, placeEffectTiles[n + 3], 8, 3);
-            // memcpy32_fast(&tile_mem[5][138 + 32 *
-            // i],placeEffectTiles[n+3],size/2);
             xoffset = yoffset = -4;
 
-            if (game->rotationSystem == ARS && r == 2)
+            if (game->rotationSystem == ARS && r == 2 ||
+                (game->rotationSystem == SDRS ||
+                 game->rotationSystem == BARS) &&
+                    r == 0)
                 yoffset += 8;
 
             if (game->rotationSystem == NRS || game->rotationSystem == ARS)
@@ -2488,12 +3085,13 @@ void showPlaceEffect() {
             break;
         case 2:
             loadSpriteTiles(tileStart + 32 * i, placeEffectTiles[n + 3], 8, 3);
-            // memcpy32_fast(&tile_mem[5][138 + 32 *
-            // i],placeEffectTiles[n+3],size/2);
             xoffset = yoffset = -4;
             flip = true;
 
-            if (game->rotationSystem == ARS && r == 2)
+            if (game->rotationSystem == ARS && r == 2 ||
+                (game->rotationSystem == SDRS ||
+                 game->rotationSystem == BARS) &&
+                    r == 0)
                 yoffset += 8;
 
             if (game->rotationSystem == NRS || game->rotationSystem == ARS)
@@ -2501,17 +3099,14 @@ void showPlaceEffect() {
             break;
         case 3:
             loadSpriteTiles(tileStart + 32 * i, placeEffectTiles[n + 6], 8, 3);
-            // memcpy32_fast(&tile_mem[5][138 + 32 *
-            // i],placeEffectTiles[n+6],size/2);
             yoffset = -4 + (game->rotationSystem == NRS ||
-                            game->rotationSystem == ARS) *
+                            game->rotationSystem == ARS ||
+                            game->rotationSystem == SDRS) *
                                8;
             r = 0;
             break;
         case 4:
             loadSpriteTiles(tileStart + 32 * i, placeEffectTiles[n + 9], 8, 3);
-            // memcpy32_fast(&tile_mem[5][138 + 32 *
-            // i],placeEffectTiles[n+9],size/2);
             xoffset = -4;
             yoffset = -4;
             if (game->rotationSystem == NRS || game->rotationSystem == ARS) {
@@ -2520,14 +3115,19 @@ void showPlaceEffect() {
                 else
                     r = 2;
             }
+            if ((game->rotationSystem == SDRS ||
+                 game->rotationSystem == BARS) &&
+                r == 0)
+                yoffset += 8;
             break;
         case 5:
             loadSpriteTiles(tileStart + 32 * i, placeEffectTiles[n + 12], 8, 3);
-            // memcpy32_fast(&tile_mem[5][138 + 32 *
-            // i],placeEffectTiles[n+12],size/2);
             xoffset = yoffset = -4;
 
-            if (game->rotationSystem == ARS && r == 2)
+            if (game->rotationSystem == ARS && r == 2 ||
+                (game->rotationSystem == SDRS ||
+                 game->rotationSystem == BARS) &&
+                    r == 0)
                 yoffset += 8;
 
             if (game->rotationSystem == NRS || game->rotationSystem == ARS)
@@ -2535,8 +3135,6 @@ void showPlaceEffect() {
             break;
         case 6:
             loadSpriteTiles(tileStart + 32 * i, placeEffectTiles[n + 9], 8, 3);
-            // memcpy32_fast(&tile_mem[5][138 + 32 *
-            // i],placeEffectTiles[n+9],size/2);
             xoffset = -4;
             yoffset = -4;
             flip = true;
@@ -2546,6 +3144,10 @@ void showPlaceEffect() {
                 else
                     r = 2;
             }
+            if ((game->rotationSystem == SDRS ||
+                 game->rotationSystem == BARS) &&
+                r == 0)
+                yoffset += 8;
             break;
         default:
             break;
@@ -2589,7 +3191,7 @@ void showPlaceEffect() {
         const bool doubleSize = (it->piece == PIECE_I && (spin != 0 || r != 0));
 
         x += xoffset + push * savefile->settings.shake + !doubleSize * 32;
-        y += yoffset - shake * savefile->settings.shake + peek * 8 + peekShift +
+        y += yoffset + shake * savefile->settings.shake + peek * 8 + peekShift +
              16 * !doubleSize;
 
         it->sprite = &obj_buffer[19 + i];
@@ -2607,14 +3209,16 @@ void showPlaceEffect() {
     }
 }
 
-void addPlaceEffect(BlockEngine::Drop drop) {
+void addPlaceEffect(const BlockEngine::Drop& drop) {
     if ((int)placeEffectList.size() >= 3 || !savefile->settings.placeEffect ||
         game->pawn.big)
         return;
 
-    placeEffectList.push_back(
-        PlaceEffect(drop.x, drop.y, drop.dx, drop.dy, drop.piece, drop.rotation,
-                    drop.rotating * (game->gameMode != CLASSIC)));
+    Position pos = gameLayout[(int)GameElements::FIELD];
+
+    placeEffectList.emplace_back(pos.x / 8 + drop.x, pos.y / 8 + drop.y,
+                                 drop.dx, drop.dy, drop.piece, drop.rotation,
+                                 drop.rotating * (game->gameMode != CLASSIC));
 }
 
 void hideMinos() {
@@ -2623,8 +3227,8 @@ void hideMinos() {
     sprite_hide(holdSprite);
     sprite_hide(&obj_buffer[110]); // spawn sprite
 
-    for (int i = 0; i < 5; i++)
-        sprite_hide(queueSprites[i]);
+    for (auto& queueSprite : queueSprites)
+        sprite_hide(queueSprite);
 
     for (int i = 0; i < 3; i++)
         sprite_hide(&obj_buffer[19 + i]);
@@ -2673,6 +3277,8 @@ void disappear() {
 
     bool found = false;
 
+    Position pos = gameLayout[(int)GameElements::FIELD];
+
     while (!game->toDisappear.empty()) {
         coords = game->toDisappear.front();
 
@@ -2680,7 +3286,7 @@ void disappear() {
         int y = std::get<1>(coords);
 
         // clearTiles(25,(y-20)*32 + x + 10,1);
-        setTile(25, x + 10, y - 20, 0);
+        setTile(25, x + pos.x / 8, pos.y / 8 + y - 20, 0);
 
         found = true;
 
@@ -2700,7 +3306,8 @@ INLINE int getBoard(int x, int y) {
 }
 
 void showZoneMeter() {
-    if (!(game->gameMode == MARATHON && game->subMode))
+    if (!((game->gameMode == MARATHON && game->subMode == 1) ||
+          (game->gameMode == ZEN && game->subMode == 1)))
         return;
 
     OBJ_ATTR* sprite = &obj_buffer[23];
@@ -2739,6 +3346,34 @@ void showZoneMeter() {
     }
 }
 
+void showTowerScrollIndicator() {
+    OBJ_ATTR* sprite = &obj_buffer[30];
+
+    if (!game->towerClearingPhase || paused || ended) {
+        sprite_hide(sprite);
+        wiggleTimer = 0;
+        return;
+    }
+
+    loadSpriteTiles(1008, sprite61tiles_bin, 2, 2);
+
+    sprite_set_attr(sprite, ShapeSquare, 1, 1008, 15, 0);
+
+    int wiggleOffset = 0;
+    if (wiggleTimer < 120) {
+        int phase = (wiggleTimer / 8) % 4;
+        if (phase == 1)
+            wiggleOffset = 1;
+        else if (phase == 3)
+            wiggleOffset = -1;
+        wiggleTimer++;
+    }
+
+    sprite_set_pos(sprite, 19, 77 + wiggleOffset);
+
+    sprite_unhide(sprite, 0);
+}
+
 void zoneFlash() {
     if (flashTimer == flashTimerMax) {
         if (previousPalette != nullptr)
@@ -2758,7 +3393,7 @@ void zoneFlash() {
 
     bool cond = ((flashTimer < flashTimerMax / 2) && eventPauseTimer);
 
-    if (cond && game->gameMode == MARATHON)
+    if (cond && (game->gameMode == MARATHON || game->gameMode == ZEN))
         gradient(true);
 
     mirrorPalettes(cond, 8);
@@ -2769,6 +3404,11 @@ void zoneFlash() {
             setPaletteColor(0, 0, 0x0000, 1);
         else
             setPaletteColor(0, 0, 0x5ad6, 1);
+    }
+
+    if (!flashTimer && !game->zoneTimer) {
+        setPalette();
+        enableBlend(blendInfo);
     }
 }
 
@@ -2798,14 +3438,16 @@ void resetZonePalette() {
     if (game->lost)
         return;
 
+    Position pos = gameLayout[(int)GameElements::FIELD];
+
     for (int layer = 0; layer < 2; layer++) {
         for (int i = 0; i < 20; i++) {
-            setTile(25 + layer, 9, i, 0);
-            setTile(25, 20, i, 0);
+            setTile(25 + layer, pos.x / 8 - 1, pos.y / 8 + i, 0);
+            setTile(25, pos.x / 8 + 10, pos.y / 8 + i, 0);
         }
 
         for (int i = 0; i < 12; i++) {
-            setTile(25 + layer, 9 + i, 20, 0);
+            setTile(25 + layer, pos.x / 8 - 1 + i, pos.y / 8 + 20, 0);
         }
     }
 
@@ -2857,30 +3499,35 @@ void frameSnow(int layer) {
     loadTiles(0, 4, dest, 1);
     loadTiles(0, 46, topTile, 1);
 
+    Position pos = gameLayout[(int)GameElements::FIELD];
+
     if (layer >= 0) {
         int l = 25 + layer;
 
         int i;
         for (i = 0; i < 20 - ((20 * game->zoneTimer) / game->zoneStart); i++) {
-            setTile(l, 9, i, 0);
-            setTile(l, 20, i, 0);
+            setTile(l, pos.x / 8 - 1, pos.y / 8 + i, 0);
+            setTile(l, pos.x / 8 + 10, pos.y / 8 + i, 0);
         }
 
         if (i == 20)
             i = 19;
 
-        setTile(l, 9, i, tileBuild(46, false, false, 0));
-        setTile(l, 20, i, tileBuild(46, true, false, 0));
+        setTile(l, pos.x / 8 - 1, pos.y / 8 + i,
+                tileBuild(46, false, false, 0));
+        setTile(l, pos.x / 8 + 10, pos.y / 8 + i,
+                tileBuild(46, true, false, 0));
 
 #if defined(TE) || defined(N3DS)
 
-        setTile(l, 20, 20,
+        setTile(l, pos.x / 8 + 10, pos.y / 8 + 20,
                 tileBuild(29, true, true, 0)); // right bottom frame corner
-        setTile(l, 9, 20,
+        setTile(l, pos.x / 8 - 19, pos.y / 8 + 20,
                 tileBuild(29, false, true, 0)); // left bottom frame corner
 
         for (i = 0; i < 10; i++)
-            setTile(l, 10 + i, 20, tileBuild(28, false, true, 0));
+            setTile(l, pos.x / 8 + i, pos.y / 8 + 20,
+                    tileBuild(28, false, true, 0));
 
 #endif
     } else {
@@ -2950,7 +3597,9 @@ void showZoneText() {
     if (game->zonedLines == 0)
         return;
 
-    aprintClearArea(10, 0, 10, 20);
+    Position pos = gameLayout[(int)GameElements::FIELD];
+
+    aprintClearArea(pos.x / 8, pos.y / 8, 10, 20);
 
     int height = (game->lengthY - game->zonedLines) / 2;
 
@@ -2978,7 +3627,7 @@ void showZoneText() {
         loadPalette(13, 2, pal[1], 2);
     }
 
-    aprintColor(text, 15 - text.size() / 2, height, 2);
+    aprintColor(text, pos.x / 8 + 5 - text.size() / 2, pos.y / 8 + height, 2);
 }
 
 static FIXED creditCurrentHeight = int2fx(SCREEN_HEIGHT);
@@ -2997,7 +3646,7 @@ void GameScene::setupCredits() {
     std::advance(index, creditLastRead++);
 
     std::string text = *index;
-    std::size_t pos = text.find(" ");
+    std::size_t pos = text.find(' ');
 
     if (pos != std::string::npos) {
         std::string part1 = text.substr(0, pos);
@@ -3011,8 +3660,8 @@ void GameScene::setupCredits() {
 
     creditSprites[2].setText("akouzoukos");
 
-    for (int i = 0; i < 3; i++) {
-        creditSprites[i].setPriority(3);
+    for (auto& creditSprite : creditSprites) {
+        creditSprite.setPriority(3);
     }
 
 #ifdef GBA
@@ -3056,7 +3705,7 @@ void GameScene::refreshCredits() {
         creditLastRead++;
     }
 
-    std::size_t pos = text.find(" ");
+    std::size_t pos = text.find(' ');
 
     if (pos != std::string::npos) {
         std::string part1 = text.substr(0, pos);
@@ -3219,15 +3868,33 @@ void setJourneyGraphics(Save* save, int level) {
     }
 }
 
-std::list<Timestamp*>::iterator replayIterator;
+int replayIndex = 0;
+int replayBytePos = 0;
+int replayFrameTimer = 0;
 
 void replayControl() {
-    Timestamp* t = *replayIterator;
+    while (replayIndex < replayCount) {
+        int savedBytePos = replayBytePos;
+        int savedFrameTimer = replayFrameTimer;
 
-    while (replayIterator != currentReplay.end() &&
-           t->timer <= game->timer + game->eventTimer) {
-        bool dir = t->dir;
-        switch (t->move) {
+        int delta = replayBytes[replayBytePos++];
+        if (delta == 255) {
+            delta = replayBytes[replayBytePos] |
+                    (replayBytes[replayBytePos + 1] << 8);
+            replayBytePos += 2;
+        }
+        replayFrameTimer += delta;
+
+        if (replayFrameTimer > game->timer + game->eventTimer) {
+            // Not time yet — rewind decoder state
+            replayBytePos = savedBytePos;
+            replayFrameTimer = savedFrameTimer;
+            break;
+        }
+
+        uint8_t action = replayBytes[replayBytePos++];
+        bool dir = action & 1;
+        switch ((action >> 1) & 0xF) {
         case 0:
             game->keyLeft(dir);
             break;
@@ -3257,8 +3924,7 @@ void replayControl() {
             break;
         }
 
-        ++replayIterator;
-        t = *replayIterator;
+        replayIndex++;
     }
 }
 
@@ -3272,7 +3938,15 @@ void GameScene::init() {
     buildBG(2, 0, 25, 0, 0, true);
 #endif
 
+#if defined(ANDROID)
+    // setGameWindowScale();
+#endif
+
     reset();
+
+    if (multiplayer) {
+        resetMultiplayerGame();
+    }
 
     setPreviousSettings(savefile->settings);
 
@@ -3326,7 +4000,7 @@ void GameScene::init() {
 
     setSmallTextArea(110, 3, 7, 9, 10);
     clearText();
-    gameSeconds = 0;
+    gameSeconds = resumingExistingGame ? game->timer : 0;
 
     loadSpriteTiles(256 + 3, meterTiles[0], 4, 4);
 
@@ -3346,7 +4020,8 @@ void GameScene::init() {
     drawFrame(-1);
     drawFrameBackgrounds();
 
-    stopSong();
+    if (!resumingExistingGame)
+        stopMusic();
 
     showHold();
 
@@ -3354,7 +4029,9 @@ void GameScene::init() {
 
     showSprites(128);
 
-    if (game->gameMode == MASTER || game->gameMode == DEATH) {
+    if (resumingExistingGame) {
+        maxClearTimer = game->maxClearDelay;
+    } else if (game->gameMode == MASTER || game->gameMode == DEATH) {
         maxClearTimer = game->maxClearDelay;
     } else if (proMode && game->gameMode != CLASSIC) {
         maxClearTimer = 1;
@@ -3373,6 +4050,10 @@ void GameScene::init() {
 
     showZoneMeter();
 
+    if (game->gameMode == BATTLE) {
+        drawEnemyBoard();
+    }
+
     ended = false;
 }
 
@@ -3387,6 +4068,8 @@ void GameScene::update() {
 
     if (!counted) {
         countdown();
+        if (MatchmakingQueue::blocksSceneUpdate())
+            return;
 
         if (!(game->gameMode == TRAINING || handlingTest))
             playSongRandom(1);
@@ -3395,10 +4078,10 @@ void GameScene::update() {
 
     if (skipSong) {
         skipSong = false;
-        if (savefile->settings.cycleSongs == 1) { // CYCLE
-            playNextSong();
-        } else if (savefile->settings.cycleSongs == 2) { // SHUFFLE
+        if (savefile->settings.cycleSongs == 2) { // SHUFFLE
             playSongRandom(currentMenu);
+        } else {
+            playNextSong();
         }
     }
 
@@ -3406,23 +4089,32 @@ void GameScene::update() {
 
     if (exitGame) {
         if (handlingTest) {
+#ifndef MULTIBOOT
             handlingTest = false;
-            changeScene(new HandlingOptionScene(), Transitions::FADE);
+            changeScene([]() { return new HandlingOptionScene(); },
+                        Transitions::FADE);
+#endif
         } else if (replaying) {
-            replaying = false;
-            path.clear();
-            path.push_back("Play");
-            clearText();
-            buildBG(3, 0, 27, 0, 1, true);
-            sceneSwitcher(modeToString(previousGameOptions->mode));
+            injectReplayEndStats();
+            paused = true;
+            showTowerScrollIndicator();
+            endScreen();
+            paused = false;
+            exitGame = false;
+            return;
         } else {
+            stopMusic();
+#ifndef MULTIBOOT
             enableBot = false;
-            changeScene(new TitleScene(), Transitions::FADE);
+            changeScene([]() { return new TitleScene(); }, Transitions::FADE);
+#else
+            changeScene([]() { return new MultBattleScene(); },
+                        Transitions::FADE);
+#endif
         }
 
-        for (auto& item : currentReplay)
-            delete item;
-        currentReplay.clear();
+        replayBytes = nullptr;
+        replayCount = 0;
 
         delete currentReplayHeader;
         currentReplayHeader = nullptr;
@@ -3435,18 +4127,25 @@ void GameScene::update() {
         game->update();
     }
 
-    if (handleMultiplayer(1)) {
+    if (handleMultiplayer(true)) {
         return;
     }
 
     if (game->gameMode == BATTLE && !multiplayer) {
+#ifndef MULTIBOOT
         if (!botGame->clearLock) {
             testBot->run();
             botGame->update();
         }
         handleBotGame();
+#endif
     } else if (enableBot && !replaying) {
+#ifndef MULTIBOOT
         testBot->run();
+#endif
+#ifdef GBA
+        multiplayerLink->sync();
+#endif
     }
 
     if (creditRefresh && !game->clearLock)
@@ -3496,23 +4195,24 @@ void GameScene::update() {
             // (savefile->settings.shakeAmount) / 4)) / 2);
         }
 
-        rumbleStart(rumbleMax * 2 * savefile->settings.rumble);
+        rumblePatternLowPri(savefile->settings.rumbleStyle == 1
+                                ? RUMBLE_SINGLE
+                                : RUMBLE_CLASSIC_CLEAR,
+                            game->comboCounter);
         clearTimer = 0;
         updateText();
     }
 
     if ((game->won || game->lost) && !(flashTimer || eventPauseTimer)) {
+        if (replaying)
+            injectReplayEndStats();
         paused = true;
+        showTowerScrollIndicator();
 
         endScreen();
 
         paused = false;
-        if (!(playAgain && multiplayer)) {
-            return;
-        } else {
-            playAgain = false;
-            counted = false;
-        }
+        return;
     }
 
     if (paused) {
@@ -3521,6 +4221,9 @@ void GameScene::update() {
             paused = false;
             return;
         }
+
+        if (MatchmakingQueue::blocksSceneUpdate())
+            return;
     }
 
     if (playAgain) {
@@ -3528,7 +4231,7 @@ void GameScene::update() {
         addGameStats();
         paused = true;
         startGame();
-        changeScene(new GameScene());
+        changeScene([]() { return new GameScene(); });
         return;
     }
 
@@ -3541,7 +4244,8 @@ void GameScene::update() {
             rainbowPalette();
     }
 
-    if (game->gameMode == MARATHON && game->subMode && gameSeconds % 2 == 0) {
+    if ((game->gameMode == MARATHON && game->subMode && gameSeconds % 2 == 0) ||
+        (game->gameMode == ZEN && game->subMode == 1 && gameSeconds % 2 == 0)) {
         if (rainbowIncreasing)
             rainbowTimer++;
         else
@@ -3558,10 +4262,13 @@ void GameScene::update() {
         showCredits();
     }
 
+#ifndef MULTIBOOT
     if (demo && game->timer > 60 * 60 * 60 * 3) {
-        changeScene(new TitleScene(), Transitions::FADE);
+        stopMusic();
+        changeScene([]() { return new TitleScene(); }, Transitions::FADE);
         return;
     }
+#endif
 
     if (flashTimer) {
         zoneFlash();
@@ -3583,6 +4290,10 @@ void GameScene::deinit() {
     disableLayerWindow(1);
     disableLayerWindow(2);
 
+#if defined(TE) || defined(N3DS)
+    setSpriteMaskRegion(1000);
+#endif
+
     clearText();
 
     autosave();
@@ -3595,6 +4306,7 @@ void GameScene::deinit() {
 
     resetSmallText();
     clearText();
+    playAgain = false;
 }
 
 void updateFluid() {
@@ -3630,6 +4342,9 @@ void showGoalLine() {
         goal = game->garbageCleared;
     } else if (gm == SPRINT && game->subMode) {
         goal = game->linesSent;
+    } else if ((gm == MARATHON && game->subMode == 2) ||
+               (gm == ZEN && game->subMode == 2)) {
+        goal = game->towerScrollCount;
     } else if (gm != SURVIVAL) {
         goal = game->linesCleared;
     } else {
@@ -3660,14 +4375,16 @@ void showGoalLine() {
     for (int i = 0; i < 4; i++)
         loadSpriteTiles(280 + i, &d, 1, 1);
 
+    Position pos = gameLayout[(int)GameElements::FIELD];
+
     for (int i = 0; i < 3; i++) {
         OBJ_ATTR* sprite = &obj_buffer[100 + i];
 
         sprite_unhide(sprite, 0);
         sprite_set_attr(sprite, ShapeWide, 2, 280, 8, 1);
         sprite_set_pos(
-            sprite, (10 + 3 * i) * 8 + push * savefile->settings.shake,
-            goalLineHeight * 8 - 1 + shake * savefile->settings.shake +
+            sprite, pos.x + (3 * i) * 8 + push * savefile->settings.shake,
+            pos.y + goalLineHeight * 8 - 1 + shake * savefile->settings.shake +
                 peekShift + peek * 8);
     }
 }
@@ -3720,16 +4437,16 @@ void showSpawn() {
     sprite_unhide(sprite, 0);
 
     int piece = game->queue.front();
-    int* b =
+    uint16_t* b =
         BlockEngine::getShape(game->queue.front(), 0, game->rotationSystem);
 
     bool add = (game->rotationSystem == ARS || game->rotationSystem == NRS ||
-                game->rotationSystem == BARS);
+                game->rotationSystem == BARS || game->rotationSystem == SDRS);
 
-    std::tuple<int, int> pos = game->getSpawnPosition();
+    std::tuple<int, int> spawnPosition = game->getSpawnPosition();
 
-    int x = std::get<0>(pos);
-    int y = std::get<1>(pos) + add;
+    int x = std::get<0>(spawnPosition);
+    int y = std::get<1>(spawnPosition) + add;
 
     const int tile = 288;
 
@@ -3745,23 +4462,27 @@ void showSpawn() {
 
     delete[] b;
 
+    Position pos = gameLayout[(int)GameElements::FIELD];
+
     if (!game->pawn.big) {
         sprite_set_attr(sprite, ShapeWide, 2, tile, 15, 2);
         sprite_enable_mosaic(sprite);
         sprite_set_pos(
-            sprite, (10 + x) * 8 + push * savefile->settings.shake,
-            (y - game->boardOffset + peek) * 8 +
+            sprite, pos.x + x * 8 + push * savefile->settings.shake,
+            pos.y + (y - game->boardOffset + peek) * 8 +
                 shake * savefile->settings.shake + peekShift -
-                8 * (game->rotationSystem == BARS && piece != PIECE_I));
+                8 * (game->rotationSystem == BARS && piece != PIECE_I ||
+                     game->rotationSystem == SDRS));
     } else {
         sprite_set_attr(sprite, ShapeWide, 2, tile, 15, 2);
         sprite_enable_mosaic(sprite);
         sprite_enable_affine(sprite, 29, true);
         sprite_set_size(sprite, 1 << 7, 29);
         sprite_set_pos(
-            sprite, (10 + x * 2) * 8 + push * savefile->settings.shake,
-            (y - game->boardOffset + peek) * 8 * 2 +
+            sprite, pos.x + (x * 2) * 8 + push * savefile->settings.shake,
+            pos.y + (y - game->boardOffset + peek) * 8 * 2 +
                 shake * savefile->settings.shake + peekShift -
-                16 * (game->rotationSystem == BARS && piece != PIECE_I));
+                16 * (game->rotationSystem == BARS && piece != PIECE_I ||
+                      game->rotationSystem == SDRS));
     }
 }

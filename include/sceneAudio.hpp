@@ -1,5 +1,6 @@
 #pragma once
 
+#ifndef MULTIBOOT
 #include "scene.hpp"
 
 class MusicVolumeElement : public Element {
@@ -233,7 +234,7 @@ public:
         sfx(SFX_MENUMOVE);
     }
 
-    void select();
+    void select() const;
 
     SongElement(int m, int i) {
         menu = m;
@@ -256,6 +257,7 @@ public:
 
 class AudioOptionScene : public OptionListScene {
 public:
+    bool suspendsMatchmaking() const override { return true; }
     std::string name() { return "Audio"; };
 
     std::list<Element*> getElementList() {
@@ -266,12 +268,14 @@ public:
         };
     };
 
-    Scene* previousScene() { return new SettingsScene(); };
+    std::function<Scene*()> previousScene() { return []{ return new SettingsScene(); }; };
 };
 
 class TrackListScene : public OptionListScene {
 public:
+    bool suspendsMatchmaking() const override { return true; }
     int previous = 0;
+    bool slow = false;
     std::string name() { return "Track List"; };
 
     std::list<Element*> getElementList() {
@@ -300,14 +304,17 @@ public:
 
     void deinit() {
         savefile->settings.cycleSongs = previous;
-        stopSong();
+        stopMusic();
+        setMusicTempo(1024);
         playSongRandom(0);
     }
 
     void init();
     bool control();
 
-    Scene* previousScene() { return new AudioOptionScene(); };
+    std::function<Scene*()> previousScene() { return []{ return new AudioOptionScene(); }; };
+
+    std::string getDescription();
 
     TrackListScene() {
         previous = savefile->settings.cycleSongs;
@@ -317,3 +324,4 @@ public:
 
     ~TrackListScene() { deinit(); }
 };
+#endif

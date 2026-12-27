@@ -1,5 +1,6 @@
 #pragma once
 
+#ifndef MULTIBOOT
 #include "scene.hpp"
 
 class DASElement : public Element {
@@ -238,6 +239,24 @@ public:
     }
 };
 
+class SonicDropElement : public Element {
+public:
+    std::string getLabel() override { return "Sonic Drop"; }
+
+    std::string getCursor(std::string text) override {
+        return "[" + text + "]";
+    }
+
+    void action(int dir) override {
+        savefile->settings.sonicDrop = savefile->settings.sonicDrop != 1;
+        sfx(SFX_MENUCONFIRM);
+    }
+
+    std::string getCurrentOption() override {
+        return savefile->settings.sonicDrop == 1 ? "ON" : "OFF";
+    }
+};
+
 class DropProtectionElement : public Element {
 public:
     std::string getLabel() override { return "Drop Protection"; }
@@ -425,6 +444,7 @@ public:
 
 class HandlingOptionScene : public OptionListScene {
 public:
+    bool suspendsMatchmaking() const override { return true; }
     std::string name() { return "Handling"; };
 
     std::list<Element*> getElementList() {
@@ -433,6 +453,7 @@ public:
             new ARRElement(),
             new SDFElement(),
             new DelaySoftDropElement(),
+            new SonicDropElement(),
             new DropProtectionElement(),
             new DirectionalDelayElement(),
             new DisableDiagonalsElement(),
@@ -443,8 +464,9 @@ public:
         };
     };
 
-    Scene* previousScene() { return new SettingsScene(); };
+    std::function<Scene*()> previousScene() { return []{ return new SettingsScene(); }; };
     bool control();
     void init();
     void deinit();
 };
+#endif

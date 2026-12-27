@@ -40,6 +40,10 @@ std::list<std::string> creditsText = {
     "  - schizofrenium_long",
     "        by panther, karl",
     "",
+    "Multiboot Sound-Effects:",
+    "  - Sweet Sounds!",
+    "   by Coffee 'Valen' Bat",
+    "",
     "",
     "",
     "Made with:",
@@ -82,12 +86,12 @@ std::list<std::string> creditsText = {
     "",
     "Code Contributors:",
     " - Toolchain",
-    " - Wireless multiplayer",
-    "  by Isaac Aronson",
-    "     (@luigi___)",
+    " - Multiplayer features",
+    "  by Sarah Truffle",
+    "   aka Heni (@struffl)",
     "",
     " - Custom rotation",
-    "   system (BARS)",
+    "   system (BARS, SDRS)",
     "  by CreeperCraft",
     "",
     " - Explore option",
@@ -104,6 +108,26 @@ std::list<std::string> creditsText = {
     "",
     " - N3DS port",
     "  by Alvin",
+    "",
+    " - Tower Mode",
+    "  by Alexis_Moroz",
+    "     (@Alexis_Moroz)",
+    "",
+    " - Dynamic GBA rumble,",
+    "   Autosleep and GBA",
+    "   QoL options",
+    "  by nullstalgia",
+    "     (@nullstalgia)",
+    "",
+    " - XDG save file",
+    "   location (Linux)",
+    "  by bizmyth",
+    "     (@bizmyth)",
+    "",
+    " - Android square",
+    "   display fix",
+    "  by Tom LaStrange",
+    "     (@TSpinTriple)",
     "",
     "",
     "",
@@ -179,13 +203,13 @@ void CreditsScene::draw() {
          ++option) {
         if (counter < listStart) {
             counter++;
-            if (*option == "")
+            if ((*option).empty())
                 gaps++;
 
             continue;
         }
 
-        if (*option == "") {
+        if ((*option).empty()) {
             height += space;
             continue;
         }
@@ -238,7 +262,7 @@ bool CreditsScene::control() {
 }
 
 void CreditsScene::update() {
-    canDraw = 1;
+    canDraw = true;
     key_poll();
 
     if (delay < delayMax) {
@@ -271,8 +295,8 @@ void CreditsScene::deinit() {
 
     clearText();
 
-    for (int i = 0; i < MAX_WORD_SPRITES; i++)
-        delete wordSprites[i];
+    for (auto& wordSprite : wordSprites)
+        delete wordSprite;
 
     buildBG(0, 2, 29, 0, 0, true);
 

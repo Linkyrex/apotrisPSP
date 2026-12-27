@@ -5,8 +5,10 @@
 #include "blockEngine.hpp"
 #include "menu.h"
 #include "platform.hpp"
+#include "rumblePatterns.hpp"
 #include "save.h"
 #include "text.h"
+#include <list>
 #include <memory>
 
 #define glowDuration 12
@@ -14,8 +16,7 @@
 #include "LinkUniversal.hpp"
 extern LinkUniversal* linkConnection;
 extern bool disableHBlank;
-extern bool inaccurateEmulator;
-extern bool emulatorPrompted;
+extern LinkUniversal::Protocol multiplayerProtocol;
 #endif
 extern int initialPlayerCount;
 
@@ -76,7 +77,7 @@ public:
     PlaceEffect() {}
     PlaceEffect(int _x, int _y, int _dx, int _dy, int _piece, int _rotation,
                 int _rotating) {
-        x = (_x + 10) * 8 - 16 - 32;
+        x = (_x) * 8 - 16 - 32;
         y = _y * 8 - 16;
         dx = _dx;
         dy = _dy;
@@ -99,16 +100,29 @@ public:
 
 #define GRADIENT_COLOR 0x71a6
 
+#define CASCADE_DELAY 4
+#define CASCADE_INSTANT 0
+
 #define SHOW_FINESSE 1
-#define SAVE_TAG 0x52
+#define SAVE_TAG 0x53
 
 #define ENABLE_FLASH_SAVE 1
+
+#ifndef EZFLASH_MIN_RUMBLE
+#define EZFLASH_MIN_RUMBLE 1
+#endif
+#define EZFLASH_RUMBLE_IGNORE (EZFLASH_MIN_RUMBLE - 1)
+
+// Assuming locked at 60fps.
+#define FRAMES_PER_MIN 3600
 
 extern void sfx(int);
 extern void gameLoop();
 extern void playSong(int, int);
 extern void playSongRandom(int);
 extern void playNextSong();
+extern int getNextSong(int menuId, int fromSong);
+extern std::string getDisplayTrackName(int songIndex);
 extern void songListMenu();
 extern void showTitleSprites();
 extern void setLightMode();
@@ -132,7 +146,7 @@ extern void hideMinos();
 extern void reset();
 
 extern void handleMultiplayer(int state);
-extern void startMultiplayerGame(int);
+extern void resetMultiplayerGame();
 extern void acknowledgeGarbage(BlockEngine::Game*, BlockEngine::Garbage);
 extern void progressBar(int layer);
 
@@ -168,6 +182,7 @@ extern void startGame();
 extern void startBotGame(int seed);
 
 extern void loadReplay();
+extern void injectReplayEndStats();
 extern void frameSnow(int layer);
 
 extern void initFallingBlocks();
@@ -192,17 +207,20 @@ extern std::string getStringFromKey(int key);
 
 extern void checkPeek();
 extern MenuKeys getDefaultMenuKeys();
-extern Keys getDefaultGameKeys();
+extern GameKeys getDefaultGameKeys();
 extern void setDefaultHandling(Save* save);
 extern void setDefaultGameplay(Save* save);
 
 extern bool getSongState(int group, int index);
 extern void toggleSong(int group, int index, bool state);
 extern void checkSongs();
+extern void stopMusic();
 
-extern int countClears(u16* board, int lengthX, int lengthY, int startY);
-extern IWRAM_CODE BlockEngine::Values
-evaluate(u16* board, int* columnHeights, int lengthX, int lengthY, int startY);
+extern int countClears(const u16* board, int lengthX, int lengthY, int startY);
+extern IWRAM_CODE BlockEngine::Values evaluate(u16* board,
+                                               const int* columnHeights,
+                                               int lengthX, int lengthY,
+                                               int startY);
 extern int findBestDrop(int ii, int jj, BlockEngine::Game* game,
                         std::list<BlockEngine::Move>& moves,
                         BlockEngine::Weights weights);
@@ -231,6 +249,7 @@ extern std::list<PlaceEffect> placeEffectList;
 extern s16 glow[20][10];
 
 extern int nextSeed;
+extern int lastSeed;
 
 extern int push;
 #define pushMax 4
@@ -239,15 +258,12 @@ extern bool canDraw;
 extern int gameSeconds;
 
 extern bool playAgain;
-class PlayerStateMutex;
-extern PlayerStateMutex* playAgainMutex;
 
 // extern bool resumeJourney;
 // extern bool journeyLevelUp;
 // extern bool journeySaveExists;
 // extern BlockEngine::Game* journeySave;
 
-extern int connected;
 extern bool multiplayerStart;
 
 extern int initialLevel;
@@ -256,9 +272,10 @@ extern int frameCounter;
 extern OBJ_ATTR* titleSprites[2];
 extern OBJ_ATTR* queueFrameSprites[3];
 
+#ifndef MULTIBOOT
 extern BlockEngine::Bot* testBot;
+#endif
 extern u8 enemyBoard[4][20][10];
-extern u8 currentPlayerId;
 
 extern int mode;
 
@@ -270,7 +287,10 @@ extern bool goToOptions;
 
 extern int rumbleMax;
 
-extern bool rumbleInitialized;
+#ifdef GBA
+extern bool gbpChecked;
+#endif
+
 extern bool bigMode;
 
 extern TILE* customSkin;
@@ -279,9 +299,11 @@ extern bool proMode;
 
 extern bool gradientEnabled;
 
+#ifndef MULTIBOOT
 extern int botThinkingSpeed;
 extern int botSleepDuration;
 extern int botStepMax;
+#endif
 
 extern int clearTimer;
 extern int maxClearTimer;
@@ -291,8 +313,11 @@ extern BlockEngine::Options* previousGameOptions;
 extern FIXED shakeBuff;
 extern FIXED shakeVelocity;
 
-extern std::list<BlockEngine::Timestamp*>::iterator replayIterator;
-extern std::list<BlockEngine::Timestamp*> currentReplay;
+extern int replayIndex;
+extern int replayBytePos;
+extern int replayFrameTimer;
+extern uint8_t* replayBytes;
+extern int replayCount;
 
 extern BlockEngine::Game* quickSave;
 extern bool saveExists;
@@ -322,6 +347,7 @@ extern int gridUpdateTimerMax;
 extern int damp;
 extern int dampTimer;
 extern int dampTimerMax;
+extern void drawEnemyBoard();
 
 extern int peek;
 extern FIXED peekValue;
@@ -341,8 +367,40 @@ public:
     void (BlockEngine::Game::*gameFunction)(int);
 };
 
+struct Packet {
+#ifdef GBA
+    u8 playerId;
+    u16 packet;
+    Packet(u8 pId, u16 msg) {
+        playerId = pId;
+        packet = msg;
+    }
+#else
+    u8 playerId;
+    u16 packet;
+    Packet(u8 pId, u16 msg) {
+        playerId = pId;
+        packet = msg;
+    }
+#endif
+};
+
+#ifndef GBA
+extern std::string roomId;
+#endif
+#if defined(PC) || defined(ANDROID)
+std::string getSavefilePath();
+#endif
+extern std::string exceptionReason;
+
+#ifndef MULTIBOOT
 struct StatusData;
 extern StatusData status;
+
+#endif
+#ifdef GBA
+extern interrupt_vector linkVBlankHandler;
+#endif
 
 typedef struct HSV_COLOR {
     int hue = 0;
@@ -354,3 +412,13 @@ COLOR hsv2rgb(int h, float s, float v);
 COLOR hsv2rgb(HSV_COLOR hsv);
 
 HSV_COLOR rgb2hsv(int r, int g, int b);
+
+extern std::string updateAvailable;
+
+extern std::list<std::string> debugConnection;
+
+extern u8 bitcount[];
+
+INLINE int countBits(u16 n) {
+    return bitcount[n & 0xff] + bitcount[(n >> 8) & 0xff];
+}

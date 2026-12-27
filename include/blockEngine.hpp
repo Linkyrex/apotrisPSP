@@ -106,7 +106,7 @@ namespace BlockEngine {
 
 extern const uint16_t connectedConversion[24];
 extern const uint16_t connectedFix[3][24];
-extern int* getShape(int piece, int rotation, int rotationSystem);
+extern uint16_t* getShape(int piece, int rotation, int rotationSystem);
 
 enum Modes {
     NO_MODE,
@@ -130,6 +130,7 @@ enum RotationSystems {
     NRS,
     ARS,
     BARS,
+    SDRS,
     A_SRS,
 };
 
@@ -164,7 +165,8 @@ public:
     int maxStreak = 0;
     int maxCombo = 0;
     int holds = 0;
-    int maxZonedLines = 0;
+    u16 maxZonedLines = 0;
+    u16 maxCascade = 0;
     int secretGrade = 0;
 
     Stats() {}
@@ -179,6 +181,7 @@ public:
         maxCombo = old.maxCombo;
         holds = old.holds;
         maxZonedLines = old.maxZonedLines;
+        maxCascade = old.maxCascade;
         secretGrade = old.secretGrade;
     }
 
@@ -198,6 +201,9 @@ public:
 
         if (old.maxZonedLines > maxZonedLines)
             maxZonedLines = old.maxZonedLines;
+
+        if (old.maxCascade > maxCascade)
+            maxCascade = old.maxCascade;
 
         if (old.secretGrade > secretGrade)
             secretGrade = old.secretGrade;
@@ -293,11 +299,12 @@ public:
     int isPerfectClear = 0;
     int isBackToBack = 0;
     int isDifficult = 0;
+    int cascadeComplexity = 0;
     Drop drop;
 
     Score() {}
     Score(int lC, int sc, int co, int isTS, int isPC, int isBTB, int isDif,
-          Drop drp) {
+          int complexity, Drop drp) {
         linesCleared = lC;
         score = sc;
         combo = co;
@@ -305,6 +312,7 @@ public:
         isPerfectClear = isPC;
         isBackToBack = isBTB;
         isDifficult = isDif;
+        cascadeComplexity = complexity;
         drop = drp;
     }
 
@@ -316,6 +324,7 @@ public:
         isPerfectClear = oldScore.isPerfectClear;
         isBackToBack = oldScore.isBackToBack;
         isDifficult = oldScore.isDifficult;
+        cascadeComplexity = oldScore.cascadeComplexity;
         drop = Drop(oldScore.drop);
     }
 };
@@ -338,10 +347,15 @@ public:
     int initial = 0;
     int tspin = 0;
     int bone = 0;
+    int towerScroll = 0;
+    int cascade = 0;
+    int attackApplied = 0;
+    int attackReceived = 0;
 
     SoundFlags() {}
     SoundFlags(const SoundFlags& oldFlags) {
         shift = oldFlags.shift;
+        shiftDas = oldFlags.shiftDas;
         rotate = oldFlags.rotate;
         place = oldFlags.place;
         invalid = oldFlags.invalid;
@@ -356,6 +370,10 @@ public:
         initial = oldFlags.initial;
         tspin = oldFlags.tspin;
         bone = oldFlags.bone;
+        towerScroll = oldFlags.towerScroll;
+        cascade = oldFlags.cascade;
+        attackApplied = oldFlags.attackApplied;
+        attackReceived = oldFlags.attackReceived;
     }
 };
 
@@ -413,6 +431,7 @@ public:
     bool ihs = false;
     bool irs = false;
     bool initialType = false;
+    bool sonicDrop = false;
 };
 
 class Options {
@@ -438,6 +457,8 @@ public:
     bool dir;
     bool shiftTimer = false;
 
+    Timestamp() {}
+
     Timestamp(int _timer, int _move, int _dir) {
         timer = _timer;
         move = _move;
@@ -452,6 +473,26 @@ public:
         move = m & 0x1ff;
     }
 } ALIGN(4);
+
+class Connection {
+public:
+    s8 x;
+    s8 y;
+    u16 blocks;
+
+    Connection(int x, int y, int blocks) {
+        this->x = x & 0xff;
+        this->y = y & 0xff;
+        this->blocks = blocks & 0xffff;
+    }
+
+    int packed() {
+        int result = 0;
+        memcpy32(&result, this, 1);
+
+        return result;
+    }
+};
 
 class Game {
 private:
@@ -486,10 +527,12 @@ private:
     void calculatePeek();
     void deathGarbage();
     void toggleBigMode();
+    void scrollTower();
+    int checkIntegrity();
+    bool cascade();
+    void calculateColumnHeights(int start);
 
-    int bigBag[35];
-
-    float speedCounter = 0;
+    int bigBag[35]{};
 
     // 7  117
     // 8  133
@@ -548,7 +591,7 @@ private:
     bool fromLockHold = false;
     bool fromLockRotate = false;
 
-    int pieceDrought[7];
+    int pieceDrought[7]{};
     bool delaySoftDrop = true;
 
     bool ihs = false;
@@ -564,7 +607,11 @@ private:
     List bag;
     List historyList;
 
+    std::list<Connection> connections;
+    std::list<Connection*> unstable;
+
 public:
+    void fillReplayToLimit();
     int checkRotation(int, int, int);
     void next();
     void rotateCW(int dir);
@@ -591,6 +638,7 @@ public:
     void addToGarbageQueue(int, int);
     static std::list<int> getBestFinesse(int, int, int);
     int getIncomingGarbage();
+    std::vector<int> getIncomingAttacks() const;
     Move findBestDrop();
     void setTrainingMode(bool);
     void demoClear();
@@ -614,28 +662,30 @@ public:
     std::tuple<int, int> getSpawnPosition();
 
     const int randomMax = ((1 << 15) - 1);
-    int randomSeed = 0;
+    int randomSeed = randNext2();
 
     int lengthX = 10;
     int lengthY = 40;
-    int board[40][10];
+    int board[40][10]{};
 
-    uint16_t bitboard[40];
-    int columnHeights[10];
+    uint16_t bitboard[40]{};
+
+    int columnHeights[10]{};
 
     Pawn pawn = Pawn(0, 0);
     int held = -1;
     float speed;
+    float speedCounter = 0;
     int linesCleared = 0;
     int level = 0;
     unsigned int score = 0;
     int comboCounter = -1;
-    bool lineClearArray[40];
+    bool lineClearArray[40]{};
     bool clearLock = false;
     int lost = 0;
     int gameMode;
     SoundFlags sounds;
-    Score previousClear = Score(0, 0, 0, 0, 0, 0, 0, Drop());
+    Score previousClear = Score(0, 0, 0, 0, 0, 0, 0, 1, Drop());
     int timer = 0;
     int refresh = 0;
     int won = 0;
@@ -688,7 +738,7 @@ public:
     int maxLockTimer = 30;
     int lockTimer = maxLockTimer;
 
-    uint16_t disappearTimers[40][10];
+    uint16_t disappearTimers[40][10]{};
     int disappearing = 0;
 
     float creditGrade = 0;
@@ -719,6 +769,14 @@ public:
     int peek = 0;
 
     int deathGarbageCounter = 0;
+    int towerScrollCount = 0;
+    bool towerClearingPhase = false;
+    bool towerMediumClearing = false;
+    int towerMediumTimer = 0;
+    int towerMediumDelay = 0;
+
+    int cascadeTimer = 0;
+    int cascadeComplexity = 1;
 
     List queue;
     List moveHistory;                // max 10
@@ -728,7 +786,7 @@ public:
     std::list<Garbage> garbageQueue; // no max but should be small
     std::list<std::tuple<uint8_t, uint8_t>>
         toDisappear; // no max, depends on pps but gets cleared every frame
-    std::list<Timestamp> replay; // max is MAX_REPLAY_SIZE
+    std::list<Timestamp> replay; // max moves is REPLAY_MAX_MOVES
 
     Game() : Game(0, 0, 0) {}
 
@@ -762,6 +820,7 @@ typedef struct Values {
     int wellX;
 } Values;
 
+#ifndef MULTIBOOT
 class Bot {
 public:
     bool thinking = true;
@@ -809,7 +868,7 @@ public:
 
     void stopThinking();
 
-    void executeMove(Move move);
+    void executeMove(const Move& move) const;
 
     Bot() {}
     Bot(Game* _game) {
@@ -824,5 +883,6 @@ public:
             delete testGame;
     }
 };
+#endif
 
 } // namespace BlockEngine

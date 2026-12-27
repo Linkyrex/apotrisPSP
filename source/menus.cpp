@@ -1,10 +1,14 @@
 #include "def.h"
+#include "platform.hpp"
 #include "rumble.h"
+#include "rumblePatterns.hpp"
 #include "scene.hpp"
+#include "sceneModes.hpp"
 #include "tetromino.hpp"
 // #include "soundbank.h"
 #include "blockEngine.hpp"
 #include "logging.h"
+#include "matchmakingQueue.hpp"
 #include "text.h"
 #include <cstring>
 #include <map>
@@ -15,31 +19,34 @@
 #include <fstream>
 #endif
 
+#include "multiplayerClasses.h"
 #include "qrcodegen.h"
+#include "sceneMultiplayerResults.hpp"
 
 using namespace BlockEngine;
 
 void endAnimation();
 void showScore();
 int onRecord();
-std::string nameInput(int);
+std::string nameInput(int, bool* = nullptr);
 void qrScene();
 
 void saveReplay();
-
-void sleepMenu();
 
 int mode = 0;
 bool showingStats = false;
 
 bool saveExists = false;
 BlockEngine::Game* quickSave = nullptr;
+#ifndef MULTIBOOT
 BlockEngine::Bot* testBot = nullptr;
+#endif
 
 int igt = 0;
 
 bool ended = false;
 
+#ifndef MULTIBOOT
 const std::string modeStrings[] = {
     "Marathon", "Sprint",  "Dig",    "Battle",   "Ultra", "Blitz", "Combo",
     "Survival", "Classic", "Master", "Training", "Zen",   "Death",
@@ -60,6 +67,7 @@ const std::string modeOptionStrings[][5] = {
     {""},
     {"Normal", "Classic"},
 };
+#endif
 
 void GameScene::endScreen() {
     const int optionsHeight = 11;
@@ -77,56 +85,75 @@ void GameScene::endScreen() {
     int fractional = pps & 0xff;
     for (int i = 0; i < 2; i++) {
         fractional *= 10;
-        ppsStr += '0' + (fractional >> 8);
+        ppsStr += std::to_string('0' + (fractional >> 8));
         fractional &= 0xff;
     }
 
     std::string totalTime = timeToString(gameSeconds, false);
 
-    stopSong();
+    stopMusic();
 
     int prevBld = blendInfo;
 
     int record = endScreenSetup();
+    const bool finalMatch = multiplayer && multiplayerLink->matchComplete;
 
     if (multiplayer)
-        max = 2;
+#ifndef MULTIBOOT
+        max = finalMatch ? 1 : 2;
+#else
+        max = 1;
+#endif
 
     playSongRandom(0);
 
     if (savefile->settings.announcer) {
         if (game->gameMode == ULTRA || game->gameMode == BLITZ) {
-            if (game->won == 1)
+            if (game->won == 1) {
                 sfx(SFX_TIME);
-            else if (game->lost == 1)
+                rumblePattern(RUMBLE_TSPIN);
+            } else if (game->lost == 1) {
                 sfx(SFX_GAMEOVER);
+                rumblePattern(RUMBLE_YOULOSE);
+            }
         } else if (game->gameMode != BATTLE) {
             if (game->gameMode == MASTER && game->won == 1 &&
-                game->level / 100 == 5)
+                game->level / 100 == 5) {
                 sfx(SFX_TIME);
-            else if (game->won == 1)
+                rumblePattern(RUMBLE_TSPIN);
+            } else if (game->won == 1) {
                 sfx(SFX_CLEAR);
-            else if (game->lost == 1)
+                rumblePattern(RUMBLE_YOUWIN);
+            } else if (game->lost == 1) {
                 sfx(SFX_GAMEOVER);
+                rumblePattern(RUMBLE_YOULOSE);
+            }
         } else {
-            if (game->won == 1)
+            if (game->won == 1) {
                 sfx(SFX_YOUWIN);
-            else if (game->lost == 1)
+                rumblePattern(RUMBLE_YOUWIN);
+            } else if (game->lost == 1) {
                 sfx(SFX_YOULOSE);
+                rumblePattern(RUMBLE_YOULOSE);
+            }
         }
     }
 
     showStats(showingStats, totalTime, ppsStr, true);
 
     if (!replaying) {
+#ifndef NO_DIAGNOSE
+        // Fill replay to the limit to test memory pressure during
+        // "view replay" scene transition on GBA.
+        game->fillReplayToLimit();
+#endif
         saveReplay();
     } else {
         delete currentReplayHeader;
         currentReplayHeader = nullptr;
 
-        for (auto& item : currentReplay)
-            delete item;
-        currentReplay.clear();
+        replayBytes = nullptr;
+        replayCount = 0;
 
         replaying = false;
     }
@@ -185,15 +212,26 @@ void GameScene::endScreen() {
 
     MenuKeys k = savefile->settings.menuKeys;
 
+    bool shownOptions = false;
     while (closed()) {
-        if (handleMultiplayer(0)) {
+        if (handleMultiplayer(false)) {
             return;
         }
 
         vsync();
         key_poll();
+        MatchmakingQueue::update();
+        if (MatchmakingQueue::blocksSceneUpdate())
+            return;
 
-        showScore();
+        if (!multiplayerLink->stateMachine
+                 .IsInState<MultiplayerStates::Playing>()) {
+            if (!shownOptions) {
+                showEndScreenOptions();
+                shownOptions = true;
+            }
+            showScore();
+        }
 
         cursorFloat += 6;
         if (cursorFloat >= 512)
@@ -208,14 +246,18 @@ void GameScene::endScreen() {
 
         int x = 240 / 2 - ((20) + offset + 4) - 16;
 
+        const int optionOffset = finalMatch ? 3 : 0;
         sprite_set_pos(cursorSprite, x,
-                       ((optionsHeight + selection * 3) * 8) - 5);
+                       ((optionsHeight + optionOffset + selection * 3) * 8) -
+                           5);
 
         int counter = 0;
 
-        wordSprites[1].show(12 * 8, (optionsHeight + counter) * 8,
+        wordSprites[1].show(12 * 8,
+                            (optionsHeight + optionOffset + counter) * 8,
                             14 + (selection == 0));
-        wordSprites[2].show(14 * 8, (optionsHeight + counter + 1) * 8,
+        wordSprites[2].show(14 * 8,
+                            (optionsHeight + optionOffset + counter + 1) * 8,
                             14 + (selection == 0));
         counter += 3;
 
@@ -227,44 +269,42 @@ void GameScene::endScreen() {
             counter += 3;
         }
 
-        wordSprites[5].show(12 * 8, (optionsHeight + counter) * 8,
-                            14 + (selection == 1 + !multiplayer));
-        wordSprites[6].show(14 * 8, (optionsHeight + counter + 1) * 8,
-                            14 + (selection == 1 + !multiplayer));
+        if (!finalMatch) {
+            wordSprites[5].show(12 * 8, (optionsHeight + counter) * 8,
+                                14 + (selection == 1 + !multiplayer));
+            wordSprites[6].show(14 * 8, (optionsHeight + counter + 1) * 8,
+                                14 + (selection == 1 + !multiplayer));
+        }
 
-        if (playAgain && multiplayer) {
-            startMultiplayerGame(nextSeed);
-            changeScene(new GameScene());
+        if (multiplayerStart) {
+            multiplayerStart = false;
+            startGame(nextSeed);
+            changeScene([]() { return new GameScene(); });
             break;
         }
 
         if (key_hit(k.confirm) || key_hit(k.pause)) {
             if (selection == 0) {
+                if (finalMatch) {
+                    sfx(SFX_MENUCONFIRM);
+                    changeScene([]() { return new MultiplayerResultsScene(); },
+                                Transitions::FADE);
+                    return;
+                }
+
                 shake = 0;
 
                 if (!multiplayer) {
                     sfx(SFX_MENUCONFIRM);
                     startGame();
-                    changeScene(new GameScene());
+                    changeScene([]() { return new GameScene(); });
                     break;
                 } else {
-                    if (connected == 1) {
-                        sfx(SFX_MENUCONFIRM);
+                    if (multiplayerLink->stateMachine.IsInState<
+                            MultiplayerStates::PlayersAwaitReady>()) {
                         // Mark that we are ready
-                        playAgainMutex->updatePlayerReady(currentPlayerId,
-                                                          true);
-                        if (!playAgainMutex->checkAllReady()) {
-#ifdef GBA
-                            nextSeed = (u16)randNext() % 0x1FFE;
-                            linkConnection->send((1 << 13) + nextSeed);
-#endif
-                        } else {
-#ifdef GBA
-                            linkConnection->send((1 << 13) + 0x1FFF);
-#endif
-                            multiplayerStart = true;
-                            playAgainMutex->clear();
-                        }
+                        sfx(SFX_MENUCONFIRM);
+                        multiplayerLink->readyUp();
                     } else {
                         sfx(SFX_MENUCANCEL);
                     }
@@ -273,18 +313,23 @@ void GameScene::endScreen() {
                 sfx(SFX_MENUCANCEL);
                 enableBlend(prevBld);
                 buildBG(3, 0, 27, 0, 1, true);
-#ifdef GBA
-                if (linkConnection->isActive())
-                    linkConnection->deactivate();
+                if (multiplayer) {
+                    multiplayerLink->deactivate(true);
+                    multiplayer = false;
+                }
+#ifndef MULTIBOOT
+                changeScene([]() { return new MainMenuScene; },
+                            Transitions::FADE);
+#else
+                changeScene([]() { return new MultiplayerProtocolScene; },
+                            Transitions::FADE);
 #endif
-                multiplayer = false;
-                changeScene(new MainMenuScene, Transitions::FADE);
                 return;
             } else if (selection == 1) {
                 sfx(SFX_MENUCANCEL);
                 enableBlend(prevBld);
                 path.clear();
-                path.push_back("Play");
+                path.emplace_back("Play");
                 clearText();
                 buildBG(3, 0, 27, 0, 1, true);
                 sceneSwitcher(modeToString(previousGameOptions->mode));
@@ -339,7 +384,6 @@ void GameScene::endScreen() {
 
     buildBG(3, 0, 27, 0, 1, true);
     enableBlend(prevBld);
-    return;
 }
 
 void endAnimation() {
@@ -362,11 +406,16 @@ void endAnimation() {
     enableLayerWindow(1, 0, 0, 240, 160, false);
     enableLayerWindow(2, 0, 0, 240, 160, false);
 
-    rumbleStop();
+#if defined(TE) || defined(N3DS)
+    setSpriteMaskRegion(shake);
+#endif
+
+    rumblePatternStop();
 
     sfx(SFX_END);
 
     for (int i = 0; i < 40; i++) {
+        multiplayerLink->sync();
         closed();
         vsync();
         drawGrid();
@@ -383,6 +432,7 @@ void endAnimation() {
 
     int counter = 0;
     while (!floatingList.empty() && closed()) {
+        multiplayerLink->sync();
         vsync();
         showClearText();
 
@@ -457,6 +507,9 @@ void showScore() {
         if (game->gameMode == DIG) {
             if (game->subMode == 1)
                 score = std::to_string(game->pieceCounter);
+        } else if (game->gameMode == ZEN && game->subMode == 2) {
+            score = std::to_string(game->towerScrollCount +
+                                   (game->lengthY - game->stackHeight));
         } else if (game->gameMode != COMBO)
             score = std::to_string(game->score);
         else
@@ -484,8 +537,8 @@ void showScore() {
     }
 }
 
-void GameScene::showStats(bool moreStats, std::string time, std::string pps,
-                          bool end) {
+void GameScene::showStats(bool moreStats, const std::string& time,
+                          const std::string& pps, bool end) const {
     if (!moreStats) {
         aprints("Press " +
                     getStringFromKey(savefile->settings.menuKeys.special1),
@@ -513,6 +566,18 @@ void GameScene::showStats(bool moreStats, std::string time, std::string pps,
             aprints("to Skip Track", 0, 28, 2);
         }
 
+        if (!end && savefile->settings.journey) {
+            aprints("Hold " +
+                        getStringFromKey(savefile->settings.menuKeys.special1),
+                    0, 42, 2);
+            aprints("to save graphics", 0, 49, 2);
+
+            aprints("Hold " +
+                        getStringFromKey(savefile->settings.menuKeys.special2),
+                    0, 61, 2);
+            aprints("to reset graphics", 0, 70, 2);
+        }
+
         return;
     }
 
@@ -536,6 +601,13 @@ void GameScene::showStats(bool moreStats, std::string time, std::string pps,
         aprints("Score: " + std::to_string(game->score), 0, 7 * counter++, 2);
     } else if (g == MASTER || g == DEATH) {
         aprints("Level: " + std::to_string(game->level), 0, 7 * counter++, 2);
+    }
+
+    if ((g == MARATHON && game->subMode == 2) ||
+        (g == ZEN && game->subMode == 2)) {
+        int height =
+            game->towerScrollCount + (game->lengthY - game->stackHeight);
+        aprints("Height: " + std::to_string(height), 0, 7 * counter++, 2);
     }
 
     aprints("Lines: " + std::to_string(game->linesCleared), 0, 7 * counter++,
@@ -591,6 +663,11 @@ void GameScene::showStats(bool moreStats, std::string time, std::string pps,
                 0, 7 * counter++, 2);
     }
 
+    if (game->statTracker.maxCascade > 0) {
+        aprints("Max Cascade: " + std::to_string(game->statTracker.maxCascade),
+                0, 7 * counter++, 2);
+    }
+
     aprints("Times Paused: " + std::to_string(timesPaused), 0, 7 * counter++,
             2);
 
@@ -605,6 +682,8 @@ void GameScene::showStats(bool moreStats, std::string time, std::string pps,
 }
 
 int GameScene::pauseMenu() {
+    pauseSong();
+
     int selection = 0;
     int maxSelection;
 
@@ -614,10 +693,10 @@ int GameScene::pauseMenu() {
     timesPaused++;
 
     clearText();
-    setSmallTextArea(220, 1 + (savefile->settings.aspectRatio != 0), 1, 10, 20);
+    setSmallTextArea(220, 1 + (savefile->settings.aspectRatio != 0), 1, 12, 20);
 
-    for (int i = 0; i < MAX_WORD_SPRITES; i++)
-        wordSprites[i].hide();
+    for (auto& wordSprite : wordSprites)
+        wordSprite.hide();
 
     int prevBld = blendInfo;
     enableBlend((1 << 6) + (0b11101 << 9) + (1 << 3));
@@ -633,15 +712,16 @@ int GameScene::pauseMenu() {
 
     // hide Sprites
     hideMinos();
-    sprite_hide(&obj_buffer[23]); // hide meter
-    sprite_hide(&obj_buffer[24]); // hide finesse combo counter
-    sprite_hide(&obj_buffer[25]); // hide enemyBoard
+    sprite_hide(&obj_buffer[23]);  // hide meter
+    sprite_hide(&obj_buffer[24]);  // hide finesse combo counter
+    sprite_hide(&obj_buffer[25]);  // hide enemyBoard
+    sprite_hide(&obj_buffer[127]); // hide battery sprite
     for (int i = 0; i < 3; i++)
         sprite_hide(&obj_buffer[16 + i]);
 
     showSprites(128);
 
-    rumbleStop();
+    rumblePatternStop();
 
     // calculate pps
     FIXED t = gameSeconds * float2fx(0.0167f);
@@ -654,7 +734,7 @@ int GameScene::pauseMenu() {
     int fractional = pps & 0xff;
     for (int i = 0; i < 2; i++) {
         fractional *= 10;
-        ppsStr += '0' + (fractional >> 8);
+        ppsStr += std::to_string('0' + (fractional >> 8));
         fractional &= 0xff;
     }
 
@@ -663,16 +743,65 @@ int GameScene::pauseMenu() {
 
     showModeText();
 
-    bool shown = false;
+    int pendingSong = -1;
 
-    bool showSleep = false;
-    bool skipped = false;
+    auto showNowPlaying = [](int songIndex) {
+        std::string trackName = getDisplayTrackName(songIndex);
+        if (trackName.empty())
+            return;
+
+        int rightEdge = (savefile->settings.aspectRatio) ? (240 - 13) : 240;
+
+        std::string label = "Now playing:";
+        int lx = rightEdge - getVariableWidth(label);
+        if (lx < 0)
+            lx = 0;
+        naprint(label, lx, 17 * 8);
+
+        int tx = rightEdge - getVariableWidth(trackName);
+        if (tx < 0)
+            tx = 0;
+        naprint(trackName, tx, 18 * 8);
+    };
+
+    // Show currently playing track name in bottom right
+    if (game->gameMode != TRAINING && savefile->settings.volume > 0)
+        showNowPlaying(currentlyPlayingSong);
+
+    bool shown = false;
+    int saveHoldTimer = 0;
+    int resetHoldTimer = 0;
+    const int holdThreshold = 30;
+
+    int confirmHoldTimer = 0;
+    int confirmHoldAction = -1; // -1 = inactive, 1 = restart, 3 = quit
+    OBJ_ATTR* confirmMeterSprite = &obj_buffer[23];
 
     bool count = true;
+    const bool shortGame = gameSeconds < 5 * 60 * 60;
 
-#ifdef GBA
-    showSleep = true;
+    auto restartGame = [&]() {
+        addGameStats();
+        startGame();
+        changeScene([]() { return new GameScene(); });
+        paused = false;
+        count = false;
+        sfx(SFX_MENUCONFIRM);
+    };
+
+    auto quitGame = [&]() {
+        enableBlend(prevBld);
+        sfx(SFX_MENUCANCEL);
+        buildBG(3, 0, 27, 0, 1, true);
+        addGameStats();
+        playSongRandom(0);
+
+#ifdef MULTIBOOT
+        changeScene([]() { return new MultBattleScene(); }, Transitions::FADE);
+#else
+        changeScene([]() { return new MainMenuScene(); }, Transitions::FADE);
 #endif
+    };
 
     int cursorFloat = 0;
     OBJ_ATTR* cursorSprites[2];
@@ -689,10 +818,8 @@ int GameScene::pauseMenu() {
 
     while (closed()) {
         if (!onStates) {
-            maxSelection = 5;
+            maxSelection = 4;
             if (game->gameMode != TRAINING)
-                maxSelection--;
-            if (!showSleep)
                 maxSelection--;
 
             if (maxSelection == 3) {
@@ -702,7 +829,18 @@ int GameScene::pauseMenu() {
             maxSelection = 3;
 
         vsync();
+        MatchmakingQueue::update();
+        if (MatchmakingQueue::blocksSceneUpdate())
+            return 0;
         key_poll();
+#ifdef GBA
+        if (sleep_combo_check(key_curr_state())) {
+            // Re-poll keys to avoid triggering stats/track skip.
+            // I'm not a fan of this but it works with the current scene
+            // infrastructure.
+            key_poll();
+        }
+#endif
 
         wordSprites[0].setText("PAUSE!");
         wordSprites[0].show(15 * 8 - wordSprites[0].width / 2, 4 * 8, 15);
@@ -719,6 +857,17 @@ int GameScene::pauseMenu() {
             optionsCounter++;
         };
 
+#ifdef GBA
+        if (!multiplayer) {
+            std::string keyString =
+                (sleep_combo == 0) ? "Unbound" : getStringFromKey(sleep_combo);
+
+            std::replace(keyString.begin(), keyString.end(), ' ', '+');
+
+            aprints("Sleep/Wake: " + keyString, 0, 140, 2);
+        }
+#endif
+
         if (!onStates) {
 
             showOption("Resume");
@@ -727,16 +876,57 @@ int GameScene::pauseMenu() {
             if (game->gameMode == TRAINING)
                 showOption("Saves");
 
-            if (showSleep)
-                showOption("Sleep");
-
             showOption("Quit");
 
-            if (key_hit(k.confirm)) {
+            // Hold-to-confirm processing for Restart/Quit
+            if (confirmHoldAction >= 0) {
+                if (key_is_down(k.confirm)) {
+                    confirmHoldTimer++;
+
+                    // Play progress sfx every 1/8 second (~8 frames)
+                    if (confirmHoldTimer % 8 == 0) {
+                        sfx(SFX_SHIFT2);
+                    }
+
+                    // Show zone meter progress sprite
+                    int progress = confirmHoldTimer * 12 / 60;
+                    if (progress > 12)
+                        progress = 12;
+
+                    int meterX = (savefile->settings.aspectRatio != 0) ? 13 : 4;
+                    sprite_set_attr(confirmMeterSprite, ShapeSquare, 2, 256 + 3,
+                                    12, 0);
+                    sprite_enable_mosaic(confirmMeterSprite);
+                    sprite_set_pos(confirmMeterSprite, meterX, 160 - 36);
+                    sprite_unhide(confirmMeterSprite, 0);
+
+                    for (int i = 0; i < 12; i++) {
+                        if (i < progress)
+                            setPaletteColor(12 + 16, 4 + i, 0x7fff, 1);
+                        else
+                            setPaletteColor(12 + 16, 4 + i, 0x0c63, 1);
+                    }
+
+                    // Action completes after 1 second (60 frames)
+                    if (confirmHoldTimer >= 60) {
+                        sprite_hide(confirmMeterSprite);
+                        if (confirmHoldAction == 1) {
+                            restartGame();
+                            return 0;
+                        } else if (confirmHoldAction == 3) {
+                            quitGame();
+                            return 1;
+                        }
+                    }
+                } else {
+                    // Button released, cancel hold
+                    confirmHoldTimer = 0;
+                    confirmHoldAction = -1;
+                    sprite_hide(confirmMeterSprite);
+                }
+            } else if (key_hit(k.confirm)) {
                 int n = selection;
                 if (!(game->gameMode == TRAINING) && selection >= 2)
-                    n++;
-                if (!showSleep && n >= 3)
                     n++;
 
                 if (n == 0) {
@@ -745,33 +935,27 @@ int GameScene::pauseMenu() {
                     paused = false;
                     break;
                 } else if (n == 1) {
-                    addGameStats();
-                    startGame();
-                    changeScene(new GameScene());
-                    paused = false;
-                    count = false;
-                    sfx(SFX_MENUCONFIRM);
-                    return 0;
+                    if (shortGame) {
+                        restartGame();
+                        return 0;
+                    }
+
+                    // Start hold-to-confirm for Restart
+                    confirmHoldAction = 1;
+                    confirmHoldTimer = 0;
                 } else if (n == 2) {
                     onStates = true;
                     selection = 0;
                     clearText();
                 } else if (n == 3) {
-                    sleepMenu();
-                    showStats(showingStats, totalTime, ppsStr, false);
-                    showModeText();
-                    showQueue(1);
-                    showHold();
-                    hideMinos();
-                    continue;
-                } else if (n == 4) {
-                    enableBlend(prevBld);
-                    sfx(SFX_MENUCANCEL);
-                    buildBG(3, 0, 27, 0, 1, true);
-                    addGameStats();
-                    playSongRandom(0);
-                    changeScene(new MainMenuScene(), Transitions::FADE);
-                    return 1;
+                    if (shortGame) {
+                        quitGame();
+                        return 1;
+                    }
+
+                    // Start hold-to-confirm for Quit
+                    confirmHoldAction = 3;
+                    confirmHoldTimer = 0;
                 }
             }
         } else {
@@ -797,10 +981,12 @@ int GameScene::pauseMenu() {
                         if (savefile->settings.colors == 3)
                             setPalette();
 
+#ifndef MULTIBOOT
                         if (enableBot) {
                             delete testBot;
                             testBot = new Bot(game);
                         }
+#endif
 
                         aprint("Loaded!",
                                22 - (savefile->settings.aspectRatio == 1), 18);
@@ -846,7 +1032,7 @@ int GameScene::pauseMenu() {
                            ((optionsHeight + selection * 2) * 8) - 5);
         }
 
-        if (key_hit(k.pause)) {
+        if (key_hit(k.pause) && confirmHoldAction < 0) {
             sfx(SFX_MENUCONFIRM);
             clearText();
             // updateText();
@@ -854,26 +1040,34 @@ int GameScene::pauseMenu() {
             break;
         }
 
-        if (key_hit(k.special3)) {
+        if (key_hit(k.special3) && confirmHoldAction < 0) {
 #ifndef NO_DIAGNOSE
             qrScene();
 #endif
             if (game->gameMode != TRAINING) {
-                skipSong = true;
                 sfx(SFX_MENUCONFIRM);
-                if (!skipped) {
-                    skipped = true;
-                    std::string trackSkip = "Track Skipped!";
-                    naprint(
-                        trackSkip,
-                        ((savefile->settings.aspectRatio) ? (240 - 13) : 240) -
-                            getVariableWidth(trackSkip),
-                        18 * 8);
+
+                int from =
+                    (pendingSong >= 0) ? pendingSong : currentlyPlayingSong;
+                int next = getNextSong(1, from);
+
+                if (next >= 0) {
+                    pendingSong = next;
+
+                    if (savefile->settings.volume > 0) {
+                        clearText();
+                        showModeText();
+                        showStats(showingStats, totalTime, ppsStr, false);
+                        showNowPlaying(next);
+                    }
+                } else {
+                    // All songs disabled — stop music on unpause
+                    pendingSong = -2;
                 }
             }
         }
 
-        if (key_hit(k.cancel)) {
+        if (key_hit(k.cancel) && confirmHoldAction < 0) {
             sfx(SFX_MENUCONFIRM);
             if (onStates) {
                 onStates = false;
@@ -886,7 +1080,7 @@ int GameScene::pauseMenu() {
             }
         }
 
-        if (key_hit(k.up)) {
+        if (key_hit(k.up) && confirmHoldAction < 0) {
             if (selection == 0)
                 selection = maxSelection - 1;
             else
@@ -894,7 +1088,7 @@ int GameScene::pauseMenu() {
             sfx(SFX_MENUMOVE);
         }
 
-        if (key_hit(k.down)) {
+        if (key_hit(k.down) && confirmHoldAction < 0) {
             if (selection == maxSelection - 1)
                 selection = 0;
             else
@@ -902,11 +1096,61 @@ int GameScene::pauseMenu() {
             sfx(SFX_MENUMOVE);
         }
 
-        if (key_hit(k.special1) && !onStates) {
+        if (key_hit(k.special1) && !onStates && !savefile->settings.journey &&
+            confirmHoldAction < 0) {
             sfx(SFX_MENUCONFIRM);
             showingStats = !showingStats;
             clearSmallText();
             showStats(showingStats, totalTime, ppsStr, false);
+        }
+
+        if (!onStates && savefile->settings.journey) {
+            if (key_is_down(k.special1)) {
+                saveHoldTimer++;
+                if (saveHoldTimer == holdThreshold) {
+                    sfx(SFX_MENUCONFIRM);
+                    saveToProfile(
+                        &savefile->settings
+                             .profiles[savefile->settings.selectedProfile],
+                        &savefile->settings);
+                    savefile->settings.journey = false;
+                    if (previousSettings != nullptr)
+                        *previousSettings = savefile->settings;
+                    saveSavefile();
+                    naprint(
+                        "Graphics Saved!",
+                        ((savefile->settings.aspectRatio) ? (240 - 13) : 240) -
+                            getVariableWidth("Graphics Saved!"),
+                        18 * 8);
+                }
+            } else if (saveHoldTimer > 0) {
+                if (saveHoldTimer < holdThreshold) {
+                    sfx(SFX_MENUCONFIRM);
+                    showingStats = !showingStats;
+                    clearSmallText();
+                    showStats(showingStats, totalTime, ppsStr, false);
+                }
+                saveHoldTimer = 0;
+            }
+
+            if (key_is_down(k.special2)) {
+                resetHoldTimer++;
+                if (resetHoldTimer == holdThreshold) {
+                    sfx(SFX_MENUCONFIRM);
+                    setDefaultGraphics(savefile, 0);
+                    setSkin();
+                    setPalette();
+                    drawFrameBackgrounds();
+                    setClearEffect();
+                    naprint(
+                        "Graphics Reset!",
+                        ((savefile->settings.aspectRatio) ? (240 - 13) : 240) -
+                            getVariableWidth("Graphics Reset!"),
+                        18 * 8);
+                }
+            } else {
+                resetHoldTimer = 0;
+            }
         }
 
         if (!shown && !onStates) {
@@ -939,10 +1183,17 @@ int GameScene::pauseMenu() {
     setSmallTextArea(110, 3, 7, 9, 10);
     showText();
 
-    if (count && savefile->settings.pauseCountdown)
+    if (count && savefile->settings.pauseCountdown && !preventLayeredCountdowns)
         countdown();
 
-    resumeSong();
+    if (!preventLayeredCountdowns) {
+        if (pendingSong >= 0)
+            playSong(currentMenu, pendingSong);
+        else if (pendingSong == -2)
+            stopMusic();
+        else
+            resumeSong();
+    }
 
     return 0;
 }
@@ -959,6 +1210,12 @@ int saveRecord(EntryBoard& board, int value, int dir) {
             board.entries[j + 1] = board.entries[j];
 
         std::string name = nameInput(i);
+
+        for (int j = 0; j < 8; j++)
+            savefile->latestName[j] = ' ';
+
+        for (int j = 0; j < name.size(); j++)
+            savefile->latestName[j] = name.at(j);
 
         board.entries[i].value = value;
 
@@ -984,8 +1241,12 @@ int onRecord() {
         if (subMode == 0) {
             place =
                 saveRecord(savefile->boards.marathon[mode], game->score, -1);
-        } else {
+        } else if (subMode == 1) {
             place = saveRecord(savefile->boards.zone[mode], game->score, -1);
+        } else if (subMode == 2) {
+            place = saveRecord(savefile->boards.tower[mode], game->score, -1);
+        } else if (subMode == 3) {
+            place = saveRecord(savefile->boards.cascade[mode], game->score, -1);
         }
     } else if (game->gameMode == SPRINT && game->won == 1) {
         if (subMode == 0) {
@@ -1037,6 +1298,12 @@ int onRecord() {
 
             std::string name = nameInput(i);
 
+            for (int j = 0; j < 8; j++)
+                savefile->latestName[j] = ' ';
+
+            for (int j = 0; j < name.size(); j++)
+                savefile->latestName[j] = name.at(j);
+
             board.entries[i].value = gameSeconds;
             board.entries[i].grade = grade;
 
@@ -1046,18 +1313,14 @@ int onRecord() {
             break;
         }
     } else if (game->gameMode == DEATH) {
-        int grade = (game->level / 100) - game->regretCount;
-
-        if (grade > 13)
-            grade = 13;
+        const s16 packedGrade = packDeathGrade(
+            (game->level / 100) - game->regretCount, game->level);
 
         EntryBoard& board = savefile->boards.death[subMode];
 
         for (int i = 0; i < 5; i++) {
-            if (grade < board.entries[i].grade ||
-                (grade == board.entries[i].grade &&
-                 (gameSeconds > board.entries[i].value &&
-                  board.entries[i].value != 0)))
+            if (!qualifiesDeathRecord(packedGrade, gameSeconds,
+                                      board.entries[i]))
                 continue;
 
             for (int j = 3; j >= i; j--)
@@ -1065,8 +1328,14 @@ int onRecord() {
 
             std::string name = nameInput(i);
 
+            for (int j = 0; j < 8; j++)
+                savefile->latestName[j] = ' ';
+
+            for (int j = 0; j < name.size(); j++)
+                savefile->latestName[j] = name.at(j);
+
             board.entries[i].value = gameSeconds;
-            board.entries[i].grade = grade;
+            board.entries[i].grade = packedGrade;
 
             strncpy(board.entries[i].name, name.c_str(), 9);
 
@@ -1091,6 +1360,7 @@ void GameScene::showModeText() {
         std::string str;
         std::string str2;
 
+#ifndef MULTIBOOT
         str = modeStrings[game->gameMode - 1];
 
         if (game->gameMode == TRAINING)
@@ -1114,7 +1384,7 @@ void GameScene::showModeText() {
                 str = modeOptionStrings[game->gameMode - 1][0];
         }
 
-        if (str != "") {
+        if (!str.empty()) {
             naprintColor(str, width - 4 - getVariableWidth(str), counter * 8,
                          14);
             counter++;
@@ -1125,13 +1395,24 @@ void GameScene::showModeText() {
         if (game->subMode) {
             switch (game->gameMode) {
             case MARATHON:
-                str = "Zone";
+                if (game->subMode == 3)
+                    str = "Cascade";
+                else if (game->subMode == 2)
+                    str = "Tower";
+                else
+                    str = "Zone";
                 break;
             case SPRINT:
                 str = "Attack";
                 break;
             case DIG:
                 str = "Efficiency";
+                break;
+            case ZEN:
+                if (game->subMode == 2)
+                    str = "Cascade";
+                else
+                    str = "Tower";
                 break;
             case CLASSIC:
                 str = "B-Type";
@@ -1144,12 +1425,12 @@ void GameScene::showModeText() {
                 str = "A-Type";
         }
 
-        if (str != "") {
+        if (!str.empty()) {
             naprintColor(str, width - 4 - getVariableWidth(str), counter * 8,
                          14);
             counter++;
         }
-        if (str2 != "") {
+        if (!str2.empty()) {
             naprintColor(str2, width - 4 - getVariableWidth(str2), counter * 8,
                          14);
             counter++;
@@ -1160,6 +1441,7 @@ void GameScene::showModeText() {
                          counter * 8, 14);
             counter++;
         }
+#endif
 
         int mode = game->gameMode;
 
@@ -1177,6 +1459,9 @@ void GameScene::showModeText() {
                     break;
                 case BlockEngine::BARS:
                     text = "BARS";
+                    break;
+                case BlockEngine::SDRS:
+                    text = "SDRS";
                     break;
                 default:
                     text = "SRS";
@@ -1222,7 +1507,7 @@ void saveReplay() {
         return;
 
     const int len = game->replay.size();
-    if (len >= 4096) {
+    if (len >= REPLAY_MAX_MOVES) {
         log("replay size too big (" + std::to_string(len) + ")");
         return;
     }
@@ -1238,25 +1523,77 @@ void saveReplay() {
     test = new Replay();
 
     test->header.tag = savefile->newGame;
-    test->header.length = len;
     test->header.duration = game->timer;
     test->header.seed = game->initSeed;
 
     test->header.options = *previousGameOptions;
 
     auto it = game->replay.begin();
+
+    int bytePos = 0;
+    int prevTimer = 0;
+    int movesWritten = 0;
     for (int i = 0; i < len; i++) {
         Timestamp move = *it;
+        int delta = move.timer - prevTimer;
+        prevTimer = move.timer;
 
-        test->moves[i] = (((move.timer & 0x3fffff) << 11) +
-                          ((move.dir & 1) << 9) + (move.move & 0x1ff));
+        // action: [moveType:4][dir:1][unused:3]
+        uint8_t action =
+            (uint8_t)(((move.move & 0xF) << 1) | (move.dir ? 1 : 0));
+
+        if (delta < 255) {
+            if (bytePos + 2 > (int)sizeof(test->rawMoves))
+                break;
+            test->rawMoves[bytePos++] = (uint8_t)delta;
+            test->rawMoves[bytePos++] = action;
+            movesWritten++;
+        } else {
+            if (bytePos + 4 > (int)sizeof(test->rawMoves))
+                break;
+            test->rawMoves[bytePos++] = 255; // escape byte
+            test->rawMoves[bytePos++] = (uint8_t)(delta & 0xFF);
+            test->rawMoves[bytePos++] = (uint8_t)((delta >> 8) & 0xFF);
+            test->rawMoves[bytePos++] = action;
+            movesWritten++;
+        }
 
         ++it;
     }
 
+    test->header.length = movesWritten;
+    test->header.rawLength = bytePos;
+
+    // Snapshot end-game stats for replay interruption
+    test->header.endScore = game->score;
+    test->header.endLinesCleared = game->linesCleared;
+    test->header.endLevel = game->level;
+    test->header.endWon = game->won;
+    test->header.endLost = game->lost;
+    test->header.endGrade = game->grade;
+    test->header.endCoolCount = game->coolCount;
+    test->header.endCreditGrade = (int)(game->creditGrade * 100.0f);
+    test->header.endPieceCounter = game->pieceCounter;
+    test->header.endLinesSent = game->linesSent;
+    test->header.endRegretCount = game->regretCount;
+    test->header.endTowerScrollCount = game->towerScrollCount;
+    test->header.endStackHeight = game->stackHeight;
+
+    for (int i = 0; i < 4; i++)
+        test->header.endClears[i] = game->statTracker.clears[i];
+    test->header.endTSpins = game->statTracker.tspins;
+    test->header.endPerfectClears = game->statTracker.perfectClears;
+    test->header.endMaxStreak = game->statTracker.maxStreak;
+    test->header.endMaxCombo = game->statTracker.maxCombo;
+    test->header.endHolds = game->statTracker.holds;
+    test->header.endMaxZonedLines = game->statTracker.maxZonedLines;
+    test->header.endSecretGrade = game->statTracker.secretGrade;
+    test->header.endInGameTimer = game->inGameTimer;
+
 #ifdef PC
 #ifdef __APPLE__
-    std::string filePath = initSavefileDir() + "/replay.sav";
+    std::string filePath = getSavefilePath();
+    filePath.replace(filePath.find("Apotris.sav"), 11, "replay.sav");
     std::ofstream output(filePath, std::ios::binary | std::ios::out);
 #else
     std::ofstream output("replay.sav", std::ios::binary | std::ios::out);
@@ -1277,13 +1614,45 @@ void saveReplay() {
 }
 
 ReplayHeader* currentReplayHeader = nullptr;
-std::list<Timestamp*> currentReplay;
+uint8_t* replayBytes = nullptr;
+int replayCount = 0;
+
+void injectReplayEndStats() {
+    if (currentReplayHeader == nullptr || game == nullptr)
+        return;
+
+    game->score = currentReplayHeader->endScore;
+    game->linesCleared = currentReplayHeader->endLinesCleared;
+    game->level = currentReplayHeader->endLevel;
+    game->won = currentReplayHeader->endWon;
+    game->lost = currentReplayHeader->endLost;
+    game->grade = currentReplayHeader->endGrade;
+    game->coolCount = currentReplayHeader->endCoolCount;
+    game->creditGrade = (float)currentReplayHeader->endCreditGrade / 100.0f;
+    game->pieceCounter = currentReplayHeader->endPieceCounter;
+    game->linesSent = currentReplayHeader->endLinesSent;
+    game->regretCount = currentReplayHeader->endRegretCount;
+    game->towerScrollCount = currentReplayHeader->endTowerScrollCount;
+    game->stackHeight = currentReplayHeader->endStackHeight;
+
+    for (int i = 0; i < 4; i++)
+        game->statTracker.clears[i] = currentReplayHeader->endClears[i];
+    game->statTracker.tspins = currentReplayHeader->endTSpins;
+    game->statTracker.perfectClears = currentReplayHeader->endPerfectClears;
+    game->statTracker.maxStreak = currentReplayHeader->endMaxStreak;
+    game->statTracker.maxCombo = currentReplayHeader->endMaxCombo;
+    game->statTracker.holds = currentReplayHeader->endHolds;
+    game->statTracker.maxZonedLines = currentReplayHeader->endMaxZonedLines;
+    game->statTracker.secretGrade = currentReplayHeader->endSecretGrade;
+
+    // Set global game time from stored duration
+    gameSeconds = (int)currentReplayHeader->duration;
+    game->inGameTimer = currentReplayHeader->endInGameTimer;
+}
 
 void loadReplay() {
-    for (auto& item : currentReplay)
-        delete item;
-
-    currentReplay.clear();
+    replayBytes = nullptr;
+    replayCount = 0;
 
     if (test != nullptr) {
         if (currentReplayHeader == nullptr)
@@ -1292,12 +1661,12 @@ void loadReplay() {
         memcpy32_fast(currentReplayHeader, &test->header,
                       sizeof(ReplayHeader) / 4);
 
-        for (int i = 0; i < (int)test->header.length; i++) {
-            currentReplay.push_back(new Timestamp(test->moves[i]));
-        }
-
+        replayBytes = test->rawMoves;
+        replayCount = (int)test->header.length;
+        replayIndex = 0;
+        replayBytePos = 0;
+        replayFrameTimer = 0;
         replaying = true;
-        replayIterator = currentReplay.begin();
         startGame(currentReplayHeader->options, currentReplayHeader->seed);
 
         gameLoop();
@@ -1307,7 +1676,8 @@ void loadReplay() {
 #ifdef PC
 
 #ifdef __APPLE__
-    std::string filePath = initSavefileDir() + "/replay.sav";
+    std::string filePath = getSavefilePath();
+    filePath.replace(filePath.find("Apotris.sav"), 11, "replay.sav");
     std::ifstream input(filePath, std::ios::binary | std::ios::in);
 #else
     std::ifstream input("replay.sav", std::ios::binary | std::ios::in);
@@ -1337,15 +1707,14 @@ void loadReplay() {
         log("Correct version number.");
     }
 
-    if (rep.header.length > 4096) {
+    if (rep.header.length > REPLAY_MAX_MOVES) {
         log("Invalid replay (too large).");
         return;
     }
 
     log("Attemping to load moves...");
-    for (int i = 0; i < (int)rep.header.length; i++) {
-        currentReplay.push_back(new Timestamp(rep.moves[i]));
-    }
+    replayBytes = rep.rawMoves;
+    replayCount = (int)rep.header.length;
     log("Loaded moves.");
 
     if (currentReplayHeader == nullptr)
@@ -1353,8 +1722,8 @@ void loadReplay() {
 
     memcpy32_fast(currentReplayHeader, &rep.header, sizeof(ReplayHeader) / 4);
 
+    replayIndex = 0;
     replaying = true;
-    replayIterator = currentReplay.begin();
 
     log("trying to start game...");
     startGame(currentReplayHeader->options, currentReplayHeader->seed);
@@ -1432,52 +1801,6 @@ void qrScene() {
     // delete [] tempBuffer;
 }
 
-void sleepMenu() {
-    toggleBG(1, false);
-    toggleBG(2, false);
-    toggleBG(3, false);
-
-    clearText();
-
-    clearSprites(128);
-    showSprites(128);
-
-    MenuKeys k = savefile->settings.menuKeys;
-
-    while (closed()) {
-        aprint("Entering sleep...", 7, 4);
-        aprint("Press", 13, 8);
-        aprint("L + R + SELECT", 9, 10);
-        aprint("to leave sleep", 8, 12);
-
-        aprint("A: Sleep      B: Cancel", 4, 17);
-
-        vsync();
-
-        key_poll();
-
-        if (key_hit(k.confirm)) {
-            clearText();
-            break;
-        }
-
-        if (key_hit(k.cancel)) {
-            toggleBG(2, true);
-            toggleBG(1, true);
-            toggleBG(3, true);
-            clearText();
-            sfx(SFX_MENUCANCEL);
-            return;
-        }
-    }
-
-    sleep();
-
-    toggleBG(1, true);
-    toggleBG(2, true);
-    toggleBG(3, true);
-}
-
 void addGameStats() {
     savefile->stats.timePlayed += frameCounter;
     frameCounter = 1;
@@ -1489,17 +1812,38 @@ void addGameStats() {
         savefile->stats.maxLevel = game->level;
 
     if (game->gameMode == ZEN) {
-        savefile->boards.zen = game->score;
+        if (game->subMode == 2) {
+            int height =
+                game->towerScrollCount + (game->lengthY - game->stackHeight);
+
+            if (height > (int)savefile->boards.zenTower)
+                savefile->boards.zenTower = height;
+        } else if (game->subMode == 3) {
+            savefile->boards.zenCascade = game->score;
+            savefile->boards.zenLines =
+                savefile->boards.zenLines + game->linesCleared;
+        } else if (game->subMode == 1) {
+            if (game->score > (int)savefile->boards.zenZone)
+                savefile->boards.zenZone = game->score;
+            savefile->boards.zenLines =
+                savefile->boards.zenLines + game->linesCleared;
+        } else {
+            savefile->boards.zen = game->score;
+            savefile->boards.zenLines =
+                savefile->boards.zenLines + game->linesCleared;
+        }
 
         saveSavefile();
     }
 }
 
 int GameScene::endScreenSetup() {
+    resetSmallText();
     clearSmallText();
+    setSmallTextArea(260, 1 + (savefile->settings.aspectRatio != 0), 1, 10, 20);
 
-    for (int i = 0; i < MAX_WORD_SPRITES; i++)
-        wordSprites[i].hide();
+    for (auto& wordSprite : wordSprites)
+        wordSprite.hide();
 
     if (!ended)
         endAnimation();
@@ -1537,18 +1881,32 @@ int GameScene::endScreenSetup() {
         record = onRecord();
     }
 
-    setSmallTextArea(220, 1 + (savefile->settings.aspectRatio != 0), 1, 10, 20);
+#ifdef GBA
+    if (multiplayer &&
+        !multiplayerLink->stateMachine.IsInState<MultiplayerStates::Lost>())
+#endif
+        showEndScreenOptions();
 
+    return record;
+}
+
+void GameScene::showEndScreenOptions() {
     const int optionsHeight = 11;
+    const bool finalMatch = multiplayer && multiplayerLink->matchComplete;
 
     int counter = 0;
 
-    wordSprites[1].setText("Play");
-    wordSprites[1].show(12 * 8, (optionsHeight + counter) * 8, 14);
-    wordSprites[2].setText("Again");
-    wordSprites[2].show(14 * 8, (optionsHeight + counter + 1) * 8, 14);
-
-    counter += 3;
+    const int optionOffset = finalMatch ? 3 : 0;
+    wordSprites[1].setText(finalMatch ? "View" : "Play");
+    wordSprites[1].show(12 * 8, (optionsHeight + optionOffset + counter) * 8,
+                        14);
+    wordSprites[2].setText(finalMatch ? "Results" : "Again");
+    wordSprites[2].show(14 * 8,
+                        (optionsHeight + optionOffset + counter + 1) * 8, 14);
+#ifndef MULTIBOOT
+    if (!finalMatch)
+        counter += 3;
+#endif
 
     if (!multiplayer) {
         wordSprites[3].setText("Change");
@@ -1559,31 +1917,139 @@ int GameScene::endScreenSetup() {
         counter += 3;
     } else {
         showReadyPlayers();
+        showScoreboard();
     }
-
-    wordSprites[5].setText("Main");
-    wordSprites[5].show(12 * 8, (optionsHeight + counter) * 8, 14);
-    wordSprites[6].setText("Menu");
-    wordSprites[6].show(14 * 8, (optionsHeight + counter + 1) * 8, 14);
+#ifndef MULTIBOOT
+    if (!finalMatch) {
+        wordSprites[5].setText("Main");
+        wordSprites[5].show(12 * 8, (optionsHeight + counter) * 8, 14);
+        wordSprites[6].setText("Menu");
+        wordSprites[6].show(14 * 8, (optionsHeight + counter + 1) * 8, 14);
+    }
+#endif
 
     showModeText();
-    return record;
 }
 
 void GameScene::showReadyPlayers() {
-    int readyPlayers = playAgainMutex->getReadyCount();
+    int readyCount = multiplayerLink->getReadyCount();
+    unsigned int playerCount = multiplayerLink->playingPlayerCount;
+    if (playerCount > 0) {
+        std::string readyText =
+            std::to_string(readyCount) + "/" + std::to_string(playerCount);
 
-    std::string readyText =
-        std::to_string(readyPlayers) + "/" + std::to_string(initialPlayerCount);
+        wordSprites[8].setText(readyText);
 
-    wordSprites[8].setText(readyText);
-    wordSprites[8].show(236 - wordSprites[8].width, 160 - 12 - 8, 14);
+        wordSprites[8].show(236 - wordSprites[8].width, 160 - 12 - 8, 14);
+    }
 
-    if (playAgainMutex->checkCurrentReady()) {
+    if (multiplayerLink->players[multiplayerLink->universal->currentPlayerId()]
+            .ready &&
+        !multiplayerLink->stateMachine.IsInState<MultiplayerStates::Lost>()) {
         wordSprites[7].setText("Ready!");
+#if !defined(NO_DIAGNOSE) && !defined(MULTIBOOT)
+        if (enableBot) {
+            wordSprites[7].setText("bot Ready!");
+        }
+#endif
+        wordSprites[7].show(236 - wordSprites[7].width, 160 - 12, 15);
+    } else if (multiplayerLink->stateMachine
+                   .IsInState<MultiplayerStates::PlayersAwaitReady>()) {
+        wordSprites[7].setText("Not Ready");
+#if !defined(NO_DIAGNOSE) && !defined(MULTIBOOT)
+        if (enableBot) {
+            wordSprites[7].setText("botNot Ready");
+        }
+#endif
+        wordSprites[7].show(236 - wordSprites[7].width, 160 - 12, 15);
+    } else if (multiplayerLink->stateMachine
+                   .IsInState<MultiplayerStates::Playing>()) {
+        wordSprites[7].setText("Starting!");
+        wordSprites[7].show(236 - wordSprites[7].width, 160 - 12, 15);
+    } else if (multiplayerLink->stateMachine
+                   .IsInState<MultiplayerStates::Lost>()) {
+        wordSprites[7].setText("Waiting...");
+        wordSprites[7].show(236 - wordSprites[7].width, 160 - 12, 15);
+    } else if (multiplayerLink->stateMachine
+                   .IsInState<MultiplayerStates::Won>()) {
+        wordSprites[7].setText("Won!");
+        wordSprites[7].show(236 - wordSprites[7].width, 160 - 12, 15);
+    } else if (multiplayerLink->stateMachine
+                   .IsInState<MultiplayerStates::PlayersSeeding>()) {
+        wordSprites[7].setText("Seeding...");
+        wordSprites[7].show(236 - wordSprites[7].width, 160 - 12, 15);
+    } else if (multiplayerLink->stateMachine
+                   .IsInState<MultiplayerStates::PlayersPresent>()) {
+        wordSprites[7].setText("Syncing...");
+        wordSprites[7].show(236 - wordSprites[7].width, 160 - 12, 15);
+    } else if (multiplayerLink->stateMachine
+                   .IsInState<MultiplayerStates::Activated>()) {
+        wordSprites[7].setText("Reconnecting...");
         wordSprites[7].show(236 - wordSprites[7].width, 160 - 12, 15);
     } else {
-        wordSprites[7].setText("Not Ready");
+        wordSprites[7].setText("Connecting...");
         wordSprites[7].show(236 - wordSprites[7].width, 160 - 12, 15);
     }
+}
+
+void GameScene::showScoreboard() {
+    std::string score = std::to_string(multiplayerLink->wins) + "W - " +
+                        std::to_string(multiplayerLink->losses) + "L";
+    if (multiplayerLink->targetWins > 0)
+        score += " (" + std::to_string(multiplayerLink->targetWins) + ")";
+    wordSprites[9].setText(score);
+    wordSprites[9].show(4, 160 - 12, 14);
+}
+
+void MultBattleScene::showReadyPlayers() {
+    int readyCount = multiplayerLink->getReadyCount();
+    unsigned int playerCount = multiplayerLink->playingPlayerCount;
+    if (playerCount > 0) {
+        std::string readyText =
+            std::to_string(readyCount) + "/" + std::to_string(playerCount);
+
+        wordSprites[8]->setText(readyText);
+
+        wordSprites[8]->show(236 - wordSprites[8]->width, 160 - 12 - 8, 14);
+    }
+
+#ifndef GBA
+    const int startX = 3 * 8;
+    const int endX = 30 - 4;
+
+    int verticalOffset = 0;
+
+    std::unordered_map<u8, std::string> playerNames =
+        multiplayerLink->getPlayerNames();
+
+    int counter = 0;
+    for (const std::pair<const u8, std::string>& pair : playerNames) {
+        const int y = startY + 8 * (1) * counter + verticalOffset;
+
+        char buff[12];
+        posprintf(buff, "%d. %.8s", counter + 1, pair.second.c_str());
+
+        labels[counter]->setText(buff);
+        labels[counter]->show(startX, y, 15);
+
+        std::string str =
+            multiplayerLink->players[pair.first].ready ? "READY" : " ";
+
+        const int x = (endX) * 8 - getVariableWidth(str);
+        wordSprites[counter]->setText(str);
+        wordSprites[counter]->show(x, y, 15);
+
+        counter++;
+    }
+#endif
+}
+
+void MultBattleScene::hideReadyPlayers() {
+    for (int i = 0; i < 5; i++) {
+        labels[i]->hide();
+        wordSprites[i]->hide();
+    }
+
+    wordSprites[7]->hide();
+    wordSprites[8]->hide();
 }

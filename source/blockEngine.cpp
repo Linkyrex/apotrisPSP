@@ -1,11 +1,12 @@
 #include <algorithm>
-#include <iostream>
-#include <math.h>
+#include <cmath>
 #include <string>
 #include <tuple>
 
 #include "blockEngine.hpp"
+#include "def.h"
 #include "logging.h"
+#include "rumblePatterns.hpp"
 #include "tetromino.hpp"
 #include <posprintf.h>
 
@@ -15,7 +16,7 @@ using namespace GameInfo;
 bool BlockEngine::enableFumen = false;
 bool BlockEngine::enableFumenQueue = false;
 
-u8 BlockEngine::fumenQueue[5] = {PIECE_T, 0, 0, 0, 0};
+u8 BlockEngine::fumenQueue[5] = {PIECE_I, PIECE_L, PIECE_J, PIECE_T, 0};
 
 std::string BlockEngine::fumenString =
     "v115@neC8GeA8AeC8EeA8CeE8AeI8AeI8AeI8AeI8AeI8Ae?"
@@ -75,7 +76,7 @@ void Pawn::setBlock(int system) {
     memset32_fast(lowestBlock, 0, 4);
 
     for (int r = 0; r < 4; r++) {
-        int* shape = getShape(current, r, system);
+        u16* shape = getShape(current, r, system);
 
         for (int iy = 0; iy < 4; iy++) {
             for (int ix = 0; ix < 4; ix++) {
@@ -158,7 +159,7 @@ void Game::rotate(int dir, int on) {
     if (!on)
         return;
 
-    if ((clearLock || entryDelay)) {
+    if ((clearLock || entryDelay || cascadeTimer)) {
         fromLockRotate = true;
         return;
     } else if (eventLock) {
@@ -219,6 +220,39 @@ void Game::rotate(int dir, int on) {
                 dy = barsKicks[(pawn.current == 0)][(dir < 0)][pawn.rotation][i]
                               [1];
             } else {
+                dx = barsKickTwice[pawn.rotation][i][0];
+                dy = barsKickTwice[pawn.rotation][i][1];
+            }
+
+            if (checkRotation(dx, dy, r)) {
+                specialTspin = (pawn.current == 5 && (abs(dx) + abs(dy) >= 2));
+                lastMoveRotation = dir;
+
+                if (dy < 0)
+                    verticalKick++;
+
+                if (verticalKick >= verticalKickMax)
+                    hardDrop();
+
+                rotatePlace(dir, dx, dy, r);
+                return;
+
+            } else {
+                sounds.invalid = 1;
+            }
+        }
+
+    } else if (rotationSystem == SDRS) {
+        for (int i = 0; i < 10 + (dir > 1); i++) {
+            int dx;
+            int dy;
+            if (dir <= 1) {
+                dx = sdrsKicks[(pawn.current == 0)][(dir < 0)][pawn.rotation][i]
+                              [0];
+                dy = sdrsKicks[(pawn.current == 0)][(dir < 0)][pawn.rotation][i]
+                              [1];
+            } else {
+                // SDRS uses BARS' 180 kicks because they're identical
                 dx = barsKickTwice[pawn.rotation][i][0];
                 dy = barsKickTwice[pawn.rotation][i][1];
             }
@@ -396,6 +430,7 @@ bool Game::moveRight() {
 
 void Game::moveDown() {
     if (checkRotation(0, 1, pawn.rotation)) {
+        softDrop = true;
         pawn.y++;
 
         if (rotationSystem == ARS && !stopLockReset)
@@ -404,14 +439,14 @@ void Game::moveDown() {
         if (gameMode != CLASSIC)
             setShiftSoundFlag();
         lastMoveRotation = 0;
-    } else if (rotationSystem == NRS || rotationSystem == ARS) {
+    } else if (rotationSystem == NRS || rotationSystem == ARS || sonicDrop) {
         place();
         down = 0;
     }
 }
 
 void Game::hardDrop() {
-    if (clearLock || eventLock || dropLockTimer || entryDelay)
+    if (clearLock || eventLock || dropLockTimer || entryDelay || cascadeTimer)
         return;
 
     int diff = pawn.lowest - pawn.y;
@@ -475,7 +510,7 @@ void Game::hardDrop() {
 
             return;
         }
-    } else {
+    } else if (!softDrop) {
         finesseStreak++;
     }
 
@@ -485,12 +520,9 @@ void Game::hardDrop() {
         place();
 
     score += diff * 2;
-
-    return;
 }
 
 void Game::update() {
-
     if (!disappearing)
         timer++;
     else
@@ -505,6 +537,36 @@ void Game::update() {
 
     if (clearLock || lost)
         return;
+
+    if (unstable.size()) {
+        if (cascadeTimer++ >= CASCADE_DELAY || maxClearDelay == 1) {
+            cascadeTimer = 0;
+        } else {
+            return;
+        }
+
+        cascade();
+
+        refresh = 2;
+
+        if (unstable.size() == 0) {
+            Drop d;
+            d.startY = stackHeight - boardOffset;
+            d.rawEndY = lengthY - 1;
+            clear(d);
+            calculateColumnHeights(0);
+        }
+
+        return;
+    }
+
+    if (cascadeComplexity > 1) {
+        if (cascadeComplexity > statTracker.maxCascade)
+            statTracker.maxCascade = cascadeComplexity;
+
+        sounds.cascade = cascadeComplexity;
+        cascadeComplexity = 0;
+    }
 
     if (!disappearing)
         inGameTimer++;
@@ -544,7 +606,7 @@ void Game::update() {
                 else if (right)
                     moved = moveRight();
 
-                if (speed == 20 && gameMode != BLITZ) {
+                if (!zoneTimer && speed == 20 && gameMode != BLITZ) {
                     int counter = 0;
                     while (counter++ < 20 && checkRotation(0, 1, pawn.rotation))
                         pawn.y++;
@@ -561,7 +623,7 @@ void Game::update() {
                 else if (right)
                     moved = moveRight();
 
-                if (speed == 20 && gameMode != BLITZ) {
+                if (!zoneTimer && speed == 20 && gameMode != BLITZ) {
                     int counter = 0;
                     while (counter++ < 20 && checkRotation(0, 1, pawn.rotation))
                         pawn.y++;
@@ -691,7 +753,7 @@ void Game::update() {
     while ((int)moveHistory.size() > 10)
         moveHistory.pop_front();
 
-    if (!replayElligible || replay.size() > MAX_REPLAY_SIZE) {
+    if (!replayElligible || replay.size() > REPLAY_MAX_MOVES) {
         replay.clear();
 
         replayElligible = false;
@@ -763,13 +825,62 @@ void Game::place() {
         }
     }
 
+    // Zen Tower Hole Check
+    if (gameMode == ZEN && subMode == 2) {
+        const int holeY = checkIntegrity();
+
+        if (holeY != -1) {
+            const int linesToRemove = lengthY - holeY;
+            for (int y = lengthY - 1; y >= stackHeight; y--) {
+                if (y >= linesToRemove) {
+                    const int srcY = y - linesToRemove;
+
+                    memcpy32_fast(board[y], board[srcY], 10);
+
+                    if (disappearing) {
+                        memcpy32_fast(disappearTimers[y], disappearTimers[srcY],
+                                      10);
+                    }
+
+                    bitboard[y] = bitboard[srcY];
+                } else {
+                    memset32_fast(board[y], 0, 10);
+
+                    if (disappearing)
+                        memset32_fast(disappearTimers[y], 0, 10);
+
+                    bitboard[y] = 0;
+                }
+            }
+
+            for (int x = 0; x < lengthX; x++) {
+                columnHeights[x] = max(columnHeights[x] - linesToRemove, 0);
+            }
+
+            stackHeight += linesToRemove;
+        }
+    }
+
+    u16 blocks = 0;
+    for (int i = 0; i < 4; i++) {
+        for (int j = 0; j < 4; j++) {
+            blocks |= ((pawn.board[pawn.rotation][i][j] != 0) << j) << (4 * i);
+        }
+    }
+
+    bool isCascade = (gameMode == MARATHON && subMode == 3) ||
+                     (gameMode == ZEN && subMode == 3);
+    if (isCascade)
+        connections.emplace_back(pawn.x, pawn.y, blocks);
+
     toEndZone = false;
     if ((pawn.y + pawn.lowestBlock[pawn.rotation]) <= (lengthY / 2 - 1)) {
         if (zoneTimer)
             toEndZone = true;
         else if (gameMode == TRAINING)
             clearBoard();
-        else {
+        // Tower: wait for the scroll before game over
+        else if (gameMode != ZEN && !(gameMode == MARATHON && subMode == 2)) {
             lost = 1;
             return;
         }
@@ -816,7 +927,10 @@ void Game::place() {
                     ++index;
                 }
             }
-            generateGarbage(sum, 1);
+            if (sum > 0) {
+                generateGarbage(sum, 1);
+                sounds.attackApplied = 1;
+            }
 
             for (auto& garbage : collectedGarbage)
                 acknowledgeGarbage(this, garbage);
@@ -868,10 +982,11 @@ void Game::place() {
         }
     }
 
-    if (entryDelay) {
-        pawn.current = -1;
-        activePiece = -1;
-    }
+    pawn.current = -1;
+    activePiece = -1;
+
+    if (sonicDrop)
+        down = 0;
 
     canHold = true;
 
@@ -893,6 +1008,11 @@ void Game::place() {
     pieceCounter++;
 
     moveHistory.clear();
+
+    if (gameMode == MARATHON && subMode == 2 && goal > 0 &&
+        (towerScrollCount + (lengthY - stackHeight)) >= goal) {
+        setWin();
+    }
 
     if (zoneTimer == 1 || toEndZone)
         endZone();
@@ -964,8 +1084,8 @@ int Game::clear(const Drop& drop) {
 
     std::list<int> linesToMove;
 
-    int start = lastDrop.startY + boardOffset;
-    int end = lastDrop.rawEndY + 1;
+    int start = drop.startY + boardOffset;
+    int end = drop.rawEndY + 1;
 
     if (zonedLines && !zoneTimer) {
         start = 0;
@@ -977,7 +1097,19 @@ int Game::clear(const Drop& drop) {
         bool toClear = (bitboard[i] == fullLine);
 
         if (toClear) {
-            if (!zoneTimer) {
+            if ((gameMode == MARATHON && subMode == 2) ||
+                (gameMode == ZEN && subMode == 2)) {
+                // In tower mode, the line doesn't
+                // disappear but is still counted for level progression
+                linesCleared++;
+                score += 100 * level; // bonus
+
+                if (gameMode != ZEN && linesCleared % 10 == 0) {
+                    level++;
+                    sounds.levelUp = 1;
+                    setSpeed();
+                }
+            } else if (!zoneTimer) {
                 linesToClear.push_back(i);
                 lineClearArray[i] = true;
                 clearCount++;
@@ -985,6 +1117,32 @@ int Game::clear(const Drop& drop) {
                     garbageToRemove++;
             } else {
                 linesToMove.push_back(i);
+            }
+        }
+    }
+
+    // Tower
+    if ((gameMode == MARATHON && subMode == 2) ||
+        (gameMode == ZEN && subMode == 2)) {
+        if (gameMode == MARATHON && checkIntegrity() != -1) {
+            lost = 1;
+            sounds.invalid = 1;
+            return 0;
+        } else {
+            const int limit = (lengthY / 2) + 4;
+
+            if (stackHeight <= limit && !towerClearingPhase &&
+                bitboard[lengthY - 1] == fullLine) {
+                towerClearingPhase = true;
+                sounds.towerScroll = 1;
+            }
+
+            if (towerClearingPhase) {
+                if (bitboard[lengthY - 1] == fullLine) {
+                    scrollTower();
+                } else {
+                    towerClearingPhase = false;
+                }
             }
         }
     }
@@ -1078,6 +1236,17 @@ int Game::clear(const Drop& drop) {
     case MARATHON:
         level = ((int)linesCleared / 10) + 1;
         if (subMode && !zonedLines) {
+            if (zoneCharge < 32) {
+                if ((zoneCharge + clearCount) >= 32) {
+                    sounds.meter = 1;
+                    zoneCharge = 32;
+                } else
+                    zoneCharge += clearCount;
+            }
+        }
+        break;
+    case ZEN:
+        if (subMode == 1 && !zonedLines) {
             if (zoneCharge < 32) {
                 if ((zoneCharge + clearCount) >= 32) {
                     sounds.meter = 1;
@@ -1235,9 +1404,12 @@ int Game::clear(const Drop& drop) {
     if (gameMode == ZEN || gameMode == ULTRA)
         prevLevel = 1;
 
+    const bool isCascade = (gameMode == MARATHON && subMode == 3) ||
+                           (gameMode == ZEN && subMode == 3);
+
     // calculate score
     int add = 0;
-    if (clearCount <= 4 && !isPerfectClear) {
+    if ((clearCount <= 4) && !isPerfectClear) {
         if (isTSpin == 0) {
             // if no t-spin
             if (gameMode != CLASSIC) {
@@ -1262,9 +1434,33 @@ int Game::clear(const Drop& drop) {
             isDifficult = true;
             statTracker.tspins++;
         }
+    } else if (clearCount > 4 && !isPerfectClear && !isTSpin) {
+        // score >4 lines as groups of 4 (e.g. 6 = quad + double)
+        int quads = clearCount / 4;
+        int remainder = clearCount % 4;
+
+        if (gameMode != CLASSIC) {
+            add += quads * scoring[3][0] * prevLevel;
+            attack = quads * scoring[3][2];
+            if (remainder > 0) {
+                add += scoring[remainder - 1][0] * prevLevel;
+                attack += scoring[remainder - 1][2];
+            }
+        } else {
+            add += quads * classicScoring[3] * (level + 1);
+            if (remainder > 0)
+                add += classicScoring[remainder - 1] * (level + 1);
+        }
+
+        isDifficult = true;
+        statTracker.clears[3] += quads;
+        if (remainder > 0)
+            statTracker.clears[remainder - 1]++;
     }
 
     int combo = comboCounter + 1;
+
+    cascadeComplexity++;
 
     if (gameMode == MASTER && !disappearing) {
 
@@ -1297,6 +1493,10 @@ int Game::clear(const Drop& drop) {
         b2bCounter = 0;
     }
 
+    if (cascadeComplexity > 1) {
+        add = (int)add * cascadeComplexity;
+    }
+
     if (b2bCounter > statTracker.maxStreak)
         statTracker.maxStreak = b2bCounter;
 
@@ -1326,8 +1526,9 @@ int Game::clear(const Drop& drop) {
     } else
         score += add;
 
-    previousClear = Score(clearCount, add, comboCounter, isTSpin,
-                          isPerfectClear, isBackToBack, isDifficult, drop);
+    previousClear =
+        Score(clearCount, add, comboCounter, isTSpin, isPerfectClear,
+              isBackToBack, isDifficult, cascadeComplexity, drop);
 
     sounds.clear = 1;
 
@@ -1412,6 +1613,8 @@ void Game::next() { //~21-29k cycles
 
     speedCounter = 0;
 
+    cascadeComplexity = 0;
+
     softDrop = false;
 
     if (holding && canHold &&
@@ -1432,6 +1635,14 @@ void Game::fillQueue(int count) {
     for (int i = 0; i < count; i++) {
         if (randomizer == BAG_7) {
             int n = random() % bag.size();
+
+            if (proMode && gameMode == SPRINT && subMode == 0 &&
+                queue.empty() && bagCounter == 1 && bag.size() == 7) {
+                while (bag.array[n] == PIECE_S || bag.array[n] == PIECE_Z ||
+                       bag.array[n] == PIECE_O) {
+                    n = random() % bag.size();
+                }
+            }
 
             queue.push_back(bag.array[n]);
             bag.erase(n);
@@ -1520,12 +1731,17 @@ void Game::hold(int dir) {
 
     replay.emplace_back(timer + eventTimer, 5, dir);
 
-    if ((clearLock || entryDelay) && gameMode != CLASSIC) {
+    if ((clearLock || entryDelay || cascadeTimer) && gameMode != CLASSIC) {
         // holding = dir;
         fromLockHold = true;
         return;
     } else if (dir == 0) {
         fromLockHold = false;
+        return;
+    }
+
+    if (!canHold) {
+        rumblePattern(RUMBLE_ERR_2);
         return;
     }
 
@@ -1565,37 +1781,41 @@ void Game::hold(int dir) {
     statTracker.holds++;
 }
 
-int* BlockEngine::getShape(int n, int r, int rotationSystem) {
-    int* result;
-    result = new int[4 * 4];
+uint16_t* BlockEngine::getShape(int n, int r, int rotationSystem) {
+    uint16_t* result;
+    result = new uint16_t[4 * 4];
 
-    int* source;
+    uint16_t* source;
 
     switch (rotationSystem) {
     case SRS:
-        source = (int*)tetrominos[n][r];
+        source = (uint16_t*)tetrominos[n][r];
         break;
     case NRS:
-        source = (int*)classic[n][r];
+        source = (uint16_t*)classic[n][r];
         break;
     case ARS:
-        source = (int*)ars[n][r];
+        source = (uint16_t*)ars[n][r];
         break;
     case BARS:
-        source = (int*)bars[n][r];
+        source = (uint16_t*)bars[n][r];
+        break;
+    case SDRS:
+        source = (uint16_t*)sdrs[n][r];
         break;
     default:
-        source = (int*)tetrominos[n][r];
+        source = (uint16_t*)tetrominos[n][r];
         break;
     }
 
-    memcpy32_fast(result, source, 16);
+    memcpy32_fast(result, source, 8);
     return result;
 }
 
 void Game::lockCheck() {
     if (pawn.lowest == pawn.y && lockMoveCounter > 0 &&
-        (rotationSystem == SRS || rotationSystem == BARS)) {
+        (rotationSystem == SRS || rotationSystem == BARS ||
+         rotationSystem == SDRS)) {
         lockTimer = maxLockTimer;
         lockMoveCounter--;
     }
@@ -1604,7 +1824,8 @@ void Game::lockCheck() {
 void Game::keyLeft(int dir) {
     replay.emplace_back(timer + eventTimer, 0, dir);
 
-    if (clearLock || eventLock || entryDelay || (gameMode == CLASSIC && down)) {
+    if (clearLock || eventLock || entryDelay || cascadeTimer ||
+        (gameMode == CLASSIC && down)) {
         left = dir;
         return;
     }
@@ -1635,7 +1856,8 @@ void Game::keyLeft(int dir) {
 void Game::keyRight(int dir) {
     replay.emplace_back(timer + eventTimer, 1, dir);
 
-    if (clearLock || eventLock || entryDelay || (gameMode == CLASSIC && down)) {
+    if (clearLock || eventLock || entryDelay || cascadeTimer ||
+        (gameMode == CLASSIC && down)) {
         right = dir;
         return;
     }
@@ -1664,22 +1886,100 @@ void Game::keyRight(int dir) {
 
 void Game::keyDown(int dir) {
     replay.emplace_back(timer + eventTimer, 6, dir);
-    if (clearLock || eventLock || entryDelay) {
+    if (clearLock || eventLock || entryDelay || cascadeTimer) {
         if (!(entryDelay && rotationSystem == NRS))
             down = dir;
         return;
     }
 
-    if (down == 0 && dir) {
+    bool firstDown = down == 0 && dir;
+    down = dir;
+    dropLockTimer = 0;
+    gracePeriod = 0;
+
+    if (firstDown) {
         moveDown();
         if (pawn.y != pawn.lowest)
             score++;
     }
+}
 
-    down = dir;
-    softDrop = true;
-    dropLockTimer = 0;
-    gracePeriod = 0;
+bool Game::cascade() {
+    bool cascaded = false;
+    int counter = 0;
+
+    do {
+        // resolve unstable
+        auto it = unstable.begin();
+        while (it != unstable.end()) {
+            Connection* piece = *it;
+
+            int x = piece->x;
+            int y = piece->y;
+
+            for (int i = 3; i >= 0; i--) {
+                for (int j = 0; j < 4; j++) {
+                    if (!((piece->blocks >> (i * 4 + j)) & 0b1))
+                        continue;
+
+                    if (y + i + 1 < lengthY)
+                        board[y + i + 1][x + j] = board[y + i][x + j];
+                    board[y + i][x + j] = 0;
+
+                    if (y + i + 1 < lengthY)
+                        bitboard[y + i + 1] |= 1 << (x + j);
+                    bitboard[y + i] &= ~(1 << (x + j));
+
+                    // if (disappearing == 1)
+                    //     disappearTimers[y][x] = MAX_DISAPPEAR;
+                    // else if (disappearing == 2)
+                    //     disappearTimers[y][x] = 1;
+                }
+            }
+
+            piece->y++;
+            cascaded = true;
+
+            unstable.erase(it++);
+        }
+
+        // check for unstable
+        for (auto& connection : connections) {
+            if (connection.y > 40) {
+                continue;
+            }
+
+            bool stable = false;
+            int checkedColumnsBits = 0;
+            for (int i = 3; i >= 0; i--) {
+                int currentLine = (connection.blocks >> 4 * i) & 0xf;
+
+                // Only lowest block in each column can provide support.
+                currentLine &= ~checkedColumnsBits;
+
+                if (currentLine == 0) {
+                    continue;
+                }
+
+                const int supportMask = connection.x >= 0
+                                            ? currentLine << connection.x
+                                            : currentLine >> -connection.x;
+                if (connection.y + i >= lengthY - 1 ||
+                    bitboard[connection.y + i + 1] & supportMask) {
+                    stable = true;
+                    break;
+                }
+
+                checkedColumnsBits |= currentLine;
+            }
+
+            if (!stable) {
+                unstable.push_back(&connection);
+            }
+        }
+    } while (CASCADE_INSTANT && unstable.size() && counter++ < 1000);
+
+    return cascaded;
 }
 
 void Game::removeClearLock() {
@@ -1687,46 +1987,56 @@ void Game::removeClearLock() {
         return;
     clearLock = false;
 
+    int lowestLine = linesToClear.front();
+
     auto index = linesToClear.rbegin();
 
     const int len = (int)linesToClear.size();
 
     int pos = linesToClear.back();
-    for (int i = pos; i >= stackHeight; i--) {
-        if (index != linesToClear.rend() && *index == i) {
-            index++;
-        } else {
-            memcpy32_fast(board[pos], board[i], 10);
-            bitboard[pos] = bitboard[i];
-            if (disappearing)
-                memcpy16_fast(disappearTimers[pos], disappearTimers[i], 10);
-            pos--;
-        }
-    }
 
-    for (int i = stackHeight; i < stackHeight + len; i++) {
-        memset32_fast(board[i], 0, 10);
-        bitboard[i] = 0;
-        if (disappearing)
-            memset16(disappearTimers[i], 0, 10);
-    }
+    const bool isCascade = (gameMode == MARATHON && subMode == 3) ||
+                           (gameMode == ZEN && subMode == 3);
 
-    stackHeight += len;
-
-    for (int x = 0; x < lengthX; x++) {
-        int found = -1;
-        for (int y = lengthY - (columnHeights[x] - len) - 1; y < lengthY; y++) {
-            if (board[y][x]) {
-                found = y;
-                break;
+    if (!isCascade) {
+        for (int i = pos; i >= stackHeight; i--) {
+            if (index != linesToClear.rend() && *index == i) {
+                index++;
+            } else {
+                memcpy32_fast(board[pos], board[i], 10);
+                bitboard[pos] = bitboard[i];
+                if (disappearing)
+                    memcpy16_fast(disappearTimers[pos], disappearTimers[i], 10);
+                pos--;
             }
         }
 
-        if (found >= 0) {
-            columnHeights[x] = lengthY - found;
-        } else {
-            columnHeights[x] = 0;
+        for (int i = stackHeight; i < stackHeight + len; i++) {
+            memset32_fast(board[i], 0, 10);
+            bitboard[i] = 0;
+            if (disappearing)
+                memset16(disappearTimers[i], 0, 10);
         }
+
+        stackHeight += len;
+    } else {
+        // remove cleared lines
+        for (auto const& line : linesToClear) {
+            memset32_fast(board[line], 0, 10);
+            bitboard[line] = 0;
+            if (disappearing)
+                memset16(disappearTimers[line], 0, 10);
+        }
+    }
+
+    bool cascaded = false;
+
+    if (isCascade) {
+        cascaded = cascade();
+        if (unstable.empty())
+            calculateColumnHeights(0);
+    } else {
+        calculateColumnHeights(len);
     }
 
     if (gameMode == COMBO) {
@@ -1759,7 +2069,14 @@ void Game::removeClearLock() {
     linesToClear.clear();
     memset32_fast(lineClearArray, 0, 40 / 4);
 
-    if (!entryDelay && !zoneExit) {
+    if (cascaded) {
+        Drop d;
+        d.startY = stackHeight - boardOffset;
+        d.rawEndY = lengthY - 1;
+        clear(d);
+    }
+
+    if (!entryDelay && !zoneExit && !unstable.size()) {
         next();
     } else if (zoneExit) {
         zoneExit = false;
@@ -1779,6 +2096,44 @@ void Game::setLevel(int newLevel) {
 }
 
 void Game::setGoal(int newGoal) { goal = newGoal; }
+
+void Game::fillReplayToLimit() {
+    return;
+
+    // Fill replay with synthetic entries until the delta-encoded
+    // byte stream would overflow the REPLAY_BUF_SIZE-byte rawMoves buffer.
+    // Fake moves share a constant distant timer so they never replay,
+    // producing: 4 bytes for the bridge gap + 2 bytes each thereafter.
+
+    const int bufCapacity = REPLAY_BUF_SIZE;
+    const int current = (int)replay.size();
+
+    // Estimate bytes for existing moves.
+    int byteEstimate = 0;
+    int prevTimer = 0;
+    for (auto& m : replay) {
+        int delta = m.timer - prevTimer;
+        prevTimer = m.timer;
+        byteEstimate += (delta < 255) ? 2 : 4;
+    }
+
+    // Bridge from last real move to the distant fake timer.
+    int lastTimer = (current > 0) ? replay.back().timer : 0;
+    int fakeTimer = timer + 1000000;
+    int firstDelta = fakeTimer - lastTimer;
+    int bridgeCost = (firstDelta < 255) ? 2 : 4;
+
+    int remaining = bufCapacity - byteEstimate;
+    if (remaining < bridgeCost)
+        return;
+
+    // 1 bridge entry + as many delta=0 entries as fit.
+    int count = 1 + (remaining - bridgeCost) / 2;
+
+    for (int i = 0; i < count; i++) {
+        replay.emplace_back(fakeTimer, 0, false);
+    }
+}
 
 void Game::generateGarbage(int height, int localMode) {
     int hole = random() % lengthX;
@@ -1932,6 +2287,7 @@ void Game::setTuning(Tuning newTune) {
     dropLockMax = newTune.dropProtection;
     directionCancel = newTune.directionalDas;
     delaySoftDrop = newTune.delaySoftDrop;
+    sonicDrop = newTune.sonicDrop;
     maxClearDelay = 20;
 }
 
@@ -1995,6 +2351,7 @@ void Game::addToGarbageQueue(int id, int amount) {
     //         return;
 
     garbageQueue.emplace_back(id, amount);
+    sounds.attackReceived = 1;
 }
 
 int Game::getIncomingGarbage() {
@@ -2004,6 +2361,13 @@ int Game::getIncomingGarbage() {
         result += atck.amount;
     }
 
+    return result;
+}
+
+std::vector<int> Game::getIncomingAttacks() const {
+    std::vector<int> result;
+    for (const auto& atck : garbageQueue)
+        result.push_back(atck.amount);
     return result;
 }
 
@@ -2109,8 +2473,9 @@ void Game::setSubMode(int sm) {
 }
 
 void Game::setSpeed() {
-    if ((gameMode == MARATHON || gameMode == TRAINING) &&
-        !(subMode && zoneTimer)) {
+    if ((gameMode == MARATHON || gameMode == TRAINING ||
+         (gameMode == ZEN && subMode == 2)) &&
+        !(subMode == 1 && zoneTimer)) {
         if (level)
             speed = gravity[(level < 19) ? level - 1 : 18];
         else
@@ -2251,12 +2616,16 @@ void Game::clearBoard() {
 
     stackHeight = lengthY;
 
+    unstable.clear();
+    connections.clear();
+
     linesToClear.clear();
     memset32_fast(lineClearArray, 0, 40 / 4);
 
     clearLock = false;
 }
 
+// source list holds lines to clear sorted from bottom to top
 void Game::fixConnected(const std::list<int>& sourceList) {
     std::list<std::tuple<int, int>> fixList;
 
@@ -2291,6 +2660,71 @@ void Game::fixConnected(const std::list<int>& sourceList) {
                 (n & 0xf) + (GameInfo::connectedFix[type][n >> 4] << 4);
         }
     }
+
+    std::list<Connection> splits;
+
+    auto connection = connections.begin();
+    while (connection != connections.end()) {
+        int x = connection->x;
+        int y = connection->y;
+        int before = connection->blocks;
+
+        for (auto const& line : sourceList) {
+            if (line > y + 4 || line < y)
+                continue;
+
+            int localY = line - y;
+
+            connection->blocks &= ~(0xf << localY * 4);
+
+            if (connection->blocks == 0)
+                break;
+        }
+
+        // check if connection needs to be split
+        // (don't need to check 1 block connections)
+        if (before != connection->blocks && countBits(connection->blocks) > 1) {
+            for (int i = 3; i > 0; i--) {
+                const int currentLine = (connection->blocks >> 4 * i) & 0xf;
+                const int previousLine =
+                    (connection->blocks >> 4 * (i - 1)) & 0xf;
+
+                if (currentLine == 0)
+                    continue;
+
+                // if current and previous line don't have any bits in common
+                // then they are disconnected and current needs to split
+                if ((currentLine & previousLine) == 0) {
+                    int mask = 0;
+
+                    for (int j = i; j < 4; j++) {
+                        mask |= 0xf << (j * 4);
+                    }
+
+                    const int newBlocks = mask & connection->blocks;
+
+                    splits.push_back(Connection(x, y, newBlocks));
+
+                    connection->blocks &= ~(newBlocks);
+
+                    if (countBits(connection->blocks) <= 1)
+                        break;
+                }
+            }
+        }
+
+        if (connection->blocks == 0) {
+            connections.erase(connection++);
+        } else {
+            ++connection;
+        }
+    }
+
+    for (auto const& split : splits) {
+        connections.push_back(split);
+    }
+
+    splits.clear();
 }
 
 void Game::connectBoard(int startY, int endY) {
@@ -2383,7 +2817,7 @@ void Game::liftKeys() {
     for (int i = 0; i < 3; i++)
         rotates[0] = false;
 
-    holding = 0;
+    holding = false;
     left = 0;
     right = 0;
     down = 0;
@@ -2554,6 +2988,11 @@ Game::Game(int gm, int sd, bool big) {
     gameMode = gm;
     initSeed = sd;
     setRandomSeed(sd);
+    towerScrollCount = 0;
+    towerClearingPhase = false;
+    towerMediumClearing = false;
+    towerMediumTimer = 0;
+    towerMediumDelay = 0;
 
     for (int i = 0; i < 40; i++) {
         bitboard[i] = 0;
@@ -2576,8 +3015,8 @@ Game::Game(int gm, int sd, bool big) {
     }
 
     if (enableFumen && enableFumenQueue) {
-        for (int i = 0; i < 5; i++)
-            queue.push_back(fumenQueue[i]);
+        for (unsigned char i : fumenQueue)
+            queue.push_back(i);
     }
 
     pawn = Pawn(0, 0);
@@ -2588,6 +3027,7 @@ Game::Game(int gm, int sd, bool big) {
 
     if (big) {
         lengthY /= 2;
+        stackHeight = lengthY;
         lengthX /= 2;
         boardOffset = lengthY / 2;
         fullLine >>= 5;
@@ -2648,9 +3088,9 @@ Game::Game(int gm, int sd, bool big) {
         replayElligible = false;
     }
 
-    for (int i = 0; i < 40; i++) {
+    for (auto& disappearTimer : disappearTimers) {
         for (int j = 0; j < 10; j++)
-            disappearTimers[i][j] = 0;
+            disappearTimer[j] = 0;
     }
 }
 
@@ -2682,11 +3122,11 @@ Game::Game(Game* oldGame) {
     score = oldGame->score;
     comboCounter = oldGame->comboCounter;
     linesCleared = oldGame->linesCleared;
-    clearLock = oldGame->clearLock;
-    gameMode = oldGame->gameMode;
-    previousClear = Score(oldGame->previousClear);
-    timer = oldGame->timer;
-    inGameTimer = oldGame->inGameTimer;
+    towerScrollCount = oldGame->towerScrollCount;
+    towerClearingPhase = oldGame->towerClearingPhase;
+    towerMediumClearing = oldGame->towerMediumClearing;
+    towerMediumTimer = oldGame->towerMediumTimer;
+    towerMediumDelay = oldGame->towerMediumDelay;
     refresh = oldGame->refresh;
     won = oldGame->won;
     lost = oldGame->lost;
@@ -2742,6 +3182,15 @@ void Game::setupPawnSpawn() {
             pawn.y--;
     }
 
+    if (rotationSystem == ARS ||
+        (rotationSystem == NRS && gameMode != CLASSIC) ||
+        rotationSystem == SDRS) {
+        pawn.y--;
+        if (rotationSystem == NRS && pawn.current == PIECE_I &&
+            gameMode != CLASSIC)
+            pawn.y--;
+    }
+
     pawn.rotation = 0;
     if ((irs && (((fromLockRotate) && maxClearDelay > 1) || !initialType)) ||
         rotationSystem == ARS) {
@@ -2786,9 +3235,13 @@ void Game::setupPawnSpawn() {
                 if (!toEndZone)
                     endZone();
             } else if (gameMode == TRAINING || gameMode == NO_MODE ||
-                       gameMode == ZEN)
+                       gameMode == ZEN) {
                 clearBoard();
-            else {
+
+                if (gameMode == ZEN && subMode) {
+                    towerClearingPhase = false;
+                }
+            } else {
                 lost = 1;
             }
         }
@@ -2831,7 +3284,6 @@ void Game::checkSecretGrade() {
         if (n > lengthX - 1)
             x = 2 * (lengthX - 1) - x;
 
-        // log("checking " + std::to_string(n) + " " + std::to_string(x));
         if (bitboard[i] != (fullLine & ~(1 << x)) || board[i - 1][x] == 0) {
             break;
         }
@@ -2862,7 +3314,7 @@ void Game::setRandomizer(int rand) {
 
     fillBag();
 
-    if (enableFumen && enableFumenQueue) {
+    if (enableFumenQueue) {
         for (unsigned char i : fumenQueue)
             queue.push_back(i);
     } else {
@@ -2918,13 +3370,131 @@ void Game::toggleBigMode() {
 }
 
 u32 Game::random() {
-    randomSeed = 1664525 * randomSeed + 1013904223;
-    return (randomSeed >> 16) & randomMax;
+    randomSeed = randNext2();
+    return randomSeed & randomMax;
 }
 
 int Game::setRandomSeed(int newSeed) {
     int old = randomSeed;
     randomSeed = newSeed;
-    randSetFullState((u32)randomSeed);
+    randSetFullState2((u32)randomSeed);
+    // Mix up seed into state array with 10 iterations to init xorshiro
+    for (int i = 0; i < 10; i++) {
+        randomSeed = randNext2();
+    }
     return old;
+}
+
+void Game::scrollTower() {
+    towerScrollCount++;
+
+    if (gameMode == MARATHON && subMode == 2 && goal > 0 &&
+        (towerScrollCount + (lengthY - stackHeight)) >= goal) {
+        setWin();
+    }
+
+    // 1. Shift the board down
+    for (int y = lengthY - 1; y > 0; y--) {
+        for (int x = 0; x < lengthX; x++) {
+            board[y][x] = board[y - 1][x];
+            disappearTimers[y][x] = disappearTimers[y - 1][x];
+        }
+        bitboard[y] = bitboard[y - 1];
+    }
+
+    // 2. Clear the top line
+    memset32_fast(board[0], 0, 10);
+    if (disappearing)
+        memset32_fast(disappearTimers[0], 0, 10);
+    bitboard[0] = 0;
+
+    // 3. Update stack and column heights
+    stackHeight++;
+    for (int x = 0; x < lengthX; x++) {
+        columnHeights[x] = max(columnHeights[x] - 1, 0);
+    }
+
+    if (stackHeight == lengthY) {
+        score += 3500 * level;
+        sounds.clear = 1;
+        previousClear = Score(0, 0, -1, 0, 1, 0, 0, 1, Drop());
+    }
+
+    refresh = 1;
+}
+
+int Game::checkIntegrity() {
+    // Simple flood fill to check for air bubbles
+    u32 visited[40] = {0};
+    std::vector<u32> toCheck;
+
+    // Start from stackHeight - 1
+    for (int x = 0; x < lengthX; x++) {
+        if (board[stackHeight - 1][x] == 0) {
+            toCheck.push_back(x + ((stackHeight - 1) << 16));
+        }
+    }
+
+    const int dx[] = {0, 0, -1, 1};
+    const int dy[] = {-1, 1, 0, 0};
+
+    while (!toCheck.empty()) {
+        const u32 pair = toCheck.back();
+        toCheck.pop_back();
+        const int x = pair & 0xffff;
+        const int y = (pair >> 16) & 0xffff;
+
+        if (visited[y] & (1 << x))
+            continue;
+
+        visited[y] |= 1 << x;
+
+        for (int i = 0; i < 4; i++) {
+            int nx = x + dx[i];
+            int ny = y + dy[i];
+
+            if (nx >= 0 && nx < lengthX && ny >= stackHeight && ny < lengthY) {
+                if (board[ny][nx] == 0 && (visited[ny] & (1 << nx)) == 0) {
+                    toCheck.push_back(nx + (ny << 16));
+                }
+            }
+        }
+    }
+
+    // If any empty block was not visited, it's an enclosed bubble -> Loss
+    for (int y = stackHeight; y < lengthY; y++) {
+        for (int x = 0; x < lengthX; x++) {
+            if (board[y][x] == 0 && (visited[y] & (1 << x)) == 0) {
+                return y;
+            }
+        }
+    }
+
+    return -1;
+}
+
+void Game::calculateColumnHeights(int start) {
+    // recalculate column heights
+    int max = 0;
+    for (int x = 0; x < lengthX; x++) {
+        int found = -1;
+        for (int y = lengthY - (columnHeights[x] - start) - 1; y < lengthY;
+             y++) {
+            if (board[y][x]) {
+                found = y;
+                break;
+            }
+        }
+
+        if (found >= 0) {
+            columnHeights[x] = lengthY - found;
+        } else {
+            columnHeights[x] = 0;
+        }
+
+        if (max < columnHeights[x]) {
+            max = columnHeights[x];
+        }
+    }
+    stackHeight = lengthY - max;
 }

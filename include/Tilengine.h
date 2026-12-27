@@ -458,6 +458,7 @@ TLNAPI TLN_Palette TLN_GetSpritesetPalette(TLN_Spriteset spriteset);
 TLNAPI int TLN_FindSpritesetSprite(TLN_Spriteset spriteset, const char* name);
 TLNAPI bool TLN_SetSpritesetData(TLN_Spriteset spriteset, int entry,
                                  TLN_SpriteData* data, void* pixels, int pitch);
+TLNAPI bool TLN_SetSpritesetMapping1D(TLN_Spriteset spriteset, bool enabled);
 TLNAPI bool TLN_DeleteSpriteset(TLN_Spriteset Spriteset);
 /**@}*/
 
@@ -624,8 +625,8 @@ TLNAPI bool TLN_SetSpritePalette(int nsprite, TLN_Palette palette);
 TLNAPI bool TLN_SetSpriteBlendMode(int nsprite, TLN_Blend mode, uint8_t factor);
 TLNAPI bool TLN_SetSpriteScaling(int nsprite, float sx, float sy);
 TLNAPI bool TLN_ResetSpriteScaling(int nsprite);
-// TLNAPI bool TLN_SetSpriteRotation (int nsprite, float angle);
-// TLNAPI bool TLN_ResetSpriteRotation (int nsprite);
+TLNAPI bool TLN_SetSpriteRotation (int nsprite, float angle);
+TLNAPI bool TLN_ResetSpriteRotation (int nsprite);
 TLNAPI int TLN_GetSpritePicture(int nsprite);
 TLNAPI int TLN_GetSpriteX(int nsprite);
 TLNAPI int TLN_GetSpriteY(int nsprite);

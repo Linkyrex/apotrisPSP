@@ -1,8 +1,14 @@
 # Apotris PSP
 
-Native PSP port of [Apotris](https://apotris.com) 4.1.0 by Akouzoukos and
+Native PSP port of [Apotris](https://apotris.com) 4.2.0 by Akouzoukos and
 contributors, the block-stacking game originally made for the Game Boy Advance.
-Tested on real PSP hardware: gameplay, sound, music, saving and exit to XMB.
+
+This is a fork of [dadcapgamer/apotrisPSP](https://github.com/dadcapgamer/apotrisPSP),
+the native PSP port of Apotris 4.1.0. All of the PSP port is their work; this
+fork merges upstream [Apotris v4.2.0](https://gitea.com/akouzoukos/apotris) into it.
+
+The new online multiplayer of 4.2.0 is not available on PSP ("Multi Battle" is
+hidden). The 4.2.0 build has so far only been tested in the PPSSPP emulator.
 
 ## Install
 
@@ -27,7 +33,7 @@ Requires the [PSPDEV](https://pspdev.github.io/) toolchain (with SDL2 and
 libxmp-lite) and Python 3.
 
 ```sh
-git clone https://github.com/dadcapgamer/apotrisPSP.git
+git clone https://github.com/Linkyrex/apotrisPSP.git
 cd apotrisPSP
 git submodule update --init
 export PSPDEV=~/pspdev

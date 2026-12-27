@@ -1,5 +1,6 @@
 #pragma once
 
+#ifndef MULTIBOOT
 #include "scene.hpp"
 
 class ProfileElement : public Element {
@@ -475,6 +476,27 @@ public:
     }
 };
 
+class SmoothGravityElement : public Element {
+public:
+    std::string getLabel() override { return "Smooth Gravity"; }
+
+    std::string getCursor(std::string text) override {
+        return "[" + text + "]";
+    }
+
+    void action(int dir) override {
+        savefile->settings.smoothGravity = !savefile->settings.smoothGravity;
+        sfx(SFX_MENUCONFIRM);
+    }
+
+    std::string getCurrentOption() override {
+        if (savefile->settings.smoothGravity)
+            return "ON";
+        else
+            return "OFF";
+    }
+};
+
 class PlaceEffectElement : public Element {
 public:
     std::string getLabel() override { return "Place Effect"; }
@@ -674,6 +696,28 @@ public:
     }
 };
 
+class BatteryDisplayElement : public Element {
+public:
+    std::string getLabel() override { return "Battery Info"; }
+
+    std::string getCursor(std::string text) override {
+        return "[" + text + "]";
+    }
+
+    void action(int dir) override {
+        savefile->settings.batteryDisplay = !savefile->settings.batteryDisplay;
+
+        sfx(SFX_MENUCONFIRM);
+    }
+
+    std::string getCurrentOption() override {
+        if (savefile->settings.batteryDisplay == 0)
+            return "OFF";
+        else
+            return "ON";
+    }
+};
+
 class ExploreElement : public Element {
 public:
     std::string getLabel() override { return "Explore"; }
@@ -741,6 +785,10 @@ public:
 };
 
 class GraphicsScene : public Scene {
+public:
+    bool suspendsMatchmaking() const override { return true; }
+
+private:
     int maxDas = 12;
     int dasHor = 0;
     int dasVer = 0;
@@ -774,14 +822,14 @@ class GraphicsScene : public Scene {
         l.push_back(new BoardEffectsElement());
         l.push_back(new ClearStyleElement());
         l.push_back(new ClearDirectionElement());
-
-#if defined(GBA) || defined(N3DS)
+        l.push_back(new SmoothGravityElement());
         l.push_back(new PlaceEffectElement());
-#endif
-
         l.push_back(new ScreenShakeElement());
         l.push_back(new ScreenShakeTypeElement());
         l.push_back(new ClearTextElement());
+#if defined(PC) || defined(ANDROID) || defined(PORTMASTER)
+        l.push_back(new BatteryDisplayElement());
+#endif
         l.push_back(new AspectRatioElement());
         l.push_back(new ExploreElement());
         l.push_back(new RandomGraphicsElement());
@@ -847,12 +895,16 @@ class GraphicsScene : public Scene {
     void deinit();
     void showClear();
 
-    virtual Scene* previousScene() { return new SettingsScene(); };
+    virtual std::function<Scene*()> previousScene() { return []{ return new SettingsScene(); }; };
 
     ~GraphicsScene() { deinit(); };
 };
 
 class GradientEditorScene : public Scene {
+public:
+    bool suspendsMatchmaking() const override { return true; }
+
+private:
     int color1[3];
 
     int color2[3];
@@ -934,7 +986,8 @@ class GradientEditorScene : public Scene {
     bool control();
     void init();
     void deinit();
-    Scene* previousScene() { return new GraphicsScene(); };
+    std::function<Scene*()> previousScene() { return []{ return new GraphicsScene(); }; };
 
     ~GradientEditorScene() { deinit(); }
 };
+#endif

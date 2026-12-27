@@ -2,8 +2,10 @@
 #include "def.h"
 #include "flashSaves.h"
 #include "menu.h"
+#include "rumblePatterns.hpp"
 #include "sceneColorEditor.hpp"
 #include "skinEditor.hpp"
+#include "skinFile.hpp"
 #include "sprite41tiles_bin.h"
 #include "tetromino.hpp"
 #include "text.h"
@@ -12,6 +14,10 @@
 
 #include "classic_pal_bin.h"
 #include "logging.h"
+#ifndef GBA
+#include "mage_pal_bin.h"
+#include "mage_tiles_bin.h"
+#endif
 #include "scene.hpp"
 #include "sprites.h"
 #include <posprintf.h>
@@ -26,10 +32,11 @@
 #include "detectEmulators.h"
 #endif
 
-std::string timeToStringHours(int frames);
-void initFallingBlocks();
 void checkCustomSkins();
 
+#ifdef MULTIBOOT
+__attribute((section(".iwram.word_sprites")))
+#endif
 WordSprite* wordSprites[MAX_WORD_SPRITES];
 
 int titleFloat = 0;
@@ -40,6 +47,10 @@ const int bgGridHeight = 30;
 #endif
 #ifndef GBA
 const int bgGridHeight = 42;
+#endif
+
+#ifdef GBA
+__attribute((section(".ewram.data")))
 #endif
 u16 backgroundArray[bgGridHeight][30];
 
@@ -63,9 +74,15 @@ const std::list<std::string> menuOptions = {
     "Play",        "Settings",     "Stats",  "Links",
     "Skin Editor", "Color Editor", "Credits"};
 const std::list<std::string> gameOptions = {
-    "Marathon", "Sprint",    "Dig",        "Ultra",   "Blitz",
-    "Combo",    "Survival",  "Classic",    "Master",  "Death",
-    "Zen",      "2P Battle", "CPU Battle", "Training"};
+    "Marathon",     "Sprint",  "Dig",    "Ultra", "Blitz", "Combo",
+    "Survival",     "Classic", "Master", "Death", "Zen",
+#if !defined(SWITCH) && !defined(PSP)
+    "Multi Battle",
+#endif
+#ifdef GBA
+//"Wireless Pak", "Wired Pak",
+#endif
+    "CPU Battle",   "Training"};
 const std::list<std::string> settingsOptions = {
     "Graphics", "Audio", "Controls", "Handling", "Gameplay", "Saving"};
 
@@ -81,6 +98,8 @@ std::string previousElement;
 std::list<std::string> path;
 
 MenuKeys menuKeys;
+
+#ifndef MULTIBOOT
 
 void showTitleSprites() {
     for (int i = 0; i < 2; i++)
@@ -104,6 +123,8 @@ void showTitleSprites() {
     if (titleFloat >= 512)
         titleFloat = 0;
 }
+
+#endif
 
 void fallingBlocks() {
     gravity++;
@@ -144,7 +165,7 @@ void fallingBlocks() {
                     setTile(25, j, i, tileBuild(1, false, false, n));
                 // *dest++ = (1 + ((n) << 12));
                 else {
-                    setTile(25, j, i, tileBuild(48, false, false, n));
+                    setTile(25, j, i, tileBuild(48 + n, false, false, n));
                     // *dest++ = (48 + n + ((n) << 12));
                 }
             } else {
@@ -158,7 +179,7 @@ void fallingBlocks() {
     if (bgSpawnBlock > bgSpawnBlockMax) {
 
         int n = (int)(randNext() % 7);
-        int* p =
+        uint16_t* p =
             BlockEngine::getShape(n, (int)(randNext() % 4), BlockEngine::SRS);
 
         bool found = false;
@@ -211,6 +232,123 @@ void fallingBlocks() {
     }
 }
 
+#ifdef GBA
+void MultiplayerProtocolScene::init() {
+    clearSprites(128);
+    showSprites(128);
+
+    clearSpriteTiles(256, 12 * 2, 1);
+    for (int i = 0; i < 2; i++)
+        wordSprites[i].setup(i, 64 + i * 3, 256 + i * 12, false);
+
+    clearTilemap(29);
+    naprint("How are you connected?", 16, 56);
+
+    wordSprites[0].setText("CABLE");
+    wordSprites[0].show(32, 104, 14);
+
+    wordSprites[1].setText("WIRELESS");
+    wordSprites[1].show(120, 104, 14);
+
+    // backgroundGrid
+    setTiles(26, 0, 32 * 32,
+             tileBuild(35 * (!savefile->settings.lightMode), false, false, 0));
+
+    setTiles(27, 0, 32 * 32, tileBuild(34, false, false, 0));
+
+    lengths[0] = wordSprites[0].width;
+    lengths[1] = wordSprites[1].width;
+
+    pos[0] = 48 + lengths[0] / 2;
+    pos[1] = 120 + lengths[1] / 2;
+
+    loadSpriteTiles(16 * 7, blockSprite, 1, 1);
+    for (int i = 0; i < 2; i++) {
+        cursorSprites[i] = &obj_buffer[1 + i];
+        sprite_set_attr(cursorSprites[i], ShapeSquare, 0, 7 * 16, 5, 1);
+        sprite_enable_affine(cursorSprites[i], i, true);
+        sprite_hide(cursorSprites[i]);
+    }
+
+    enableBlend((0b101110 << 8) + (1 << 6) + (1 << 3));
+}
+
+bool MultiplayerProtocolScene::control() {
+    MenuKeys k = savefile->settings.menuKeys;
+
+    if (key_hit(k.left) || key_hit(k.right)) {
+        cancel = !cancel;
+        sfx(SFX_MENUMOVE);
+    }
+
+    if (key_hit(k.confirm)) {
+        sfx(SFX_MENUCONFIRM);
+        if (!cancel) {
+            multiplayerProtocol = LinkUniversal::Protocol::CABLE;
+        } else {
+            multiplayerProtocol = LinkUniversal::Protocol::WIRELESS_AUTO;
+        }
+        changeScene([] { return new MultBattleScene(); }, Transitions::FADE);
+#ifndef MULTIBOOT
+    } else if (key_hit(k.cancel)) {
+        sfx(SFX_MENUCANCEL);
+        changeScene([] { return new MainMenuScene(); }, Transitions::FADE);
+    }
+#else
+    }
+#endif
+
+    return false;
+}
+
+void MultiplayerProtocolScene::draw() {
+    fallingBlocks();
+#ifdef N3DS
+    // Scroll falling blocks to top of screen when in 1x scale:
+    setLayerScroll(2, 0, 40);
+#endif
+
+    int offset = (sinLut(cursorFloat) * 2) >> 12;
+    FIXED scale = float2fx((1.0 - ((float)0.1 * offset)));
+
+    const int y = 104;
+
+    for (int i = 0; i < 2; i++) {
+        sprite_unhide(cursorSprites[i], 0);
+        sprite_enable_affine(cursorSprites[i], i, true);
+        sprite_set_size(cursorSprites[i], scale, i);
+
+        int x = pos[cancel] -
+                ((lengths[cancel] + 8) / 2 + offset + 4) * ((i) ? -1 : 1) - 8;
+
+        sprite_set_pos(cursorSprites[i], x, y - 5);
+    }
+
+    wordSprites[0].show(48, 104, 14 + (cancel == 0));
+    wordSprites[1].show(120, 104, 14 + (cancel == 1));
+
+    showSprites(128);
+}
+
+void MultiplayerProtocolScene::update() {
+    canDraw = true;
+    key_poll();
+
+    cursorFloat += 6;
+    if (cursorFloat >= 512)
+        cursorFloat = 0;
+
+    control();
+}
+
+void MultiplayerProtocolScene::deinit() {
+    clearText();
+    clearSmallText();
+    resetSmallText();
+}
+#endif
+
+#ifndef MULTIBOOT
 std::string timeToStringHours(int frames) {
     int t = (int)frames * 0.0167f;
     int minutes = (t / 60) % 60;
@@ -220,7 +358,7 @@ std::string timeToStringHours(int frames) {
 
     posprintf(res, "%02d:%02d", hours, minutes);
 
-    std::string result = "";
+    std::string result;
 
     result = res;
 
@@ -274,6 +412,10 @@ void TitleScene::init() {
 
     versionText.setText("v" APOTRIS_VERSION);
 
+#ifndef NO_DIAGNOSE
+    wordSprites[2].setText("DEBUG BUILD");
+#endif
+
     nameText.setText("akouzoukos");
 
     enableBlend((0b000000 << 8) + (1 << 6) + (1 << 3));
@@ -291,6 +433,10 @@ void TitleScene::draw() {
     const int y = 160 - (1) * 8;
     versionText.show(0, y, 15);
     nameText.show(240 - nameText.width, y, 15);
+
+#ifndef NO_DIAGNOSE
+    wordSprites[2].show(0, y - 8, 15);
+#endif
 
     if (flashTimer < flashMax / 2) {
         int w = wordSprites[0].width + wordSprites[1].width + 6;
@@ -311,7 +457,8 @@ void TitleScene::draw() {
 bool TitleScene::control() {
     if (key_hit(KEY_FULL)) {
         sfx(SFX_MENUCONFIRM);
-        changeScene(new MainMenuScene(), Transitions::FADE);
+        rumblePattern(RUMBLE_PLACE);
+        changeScene([] { return new MainMenuScene(); }, Transitions::FADE);
         return true;
     }
 
@@ -319,7 +466,7 @@ bool TitleScene::control() {
 }
 
 void TitleScene::update() {
-    canDraw = 1;
+    canDraw = true;
     key_poll();
 
     if (control()) {
@@ -338,7 +485,7 @@ void TitleScene::update() {
 
         startGame(BlockEngine::Options(), (int)randNext());
 
-        changeScene(new GameScene(), Transitions::FADE);
+        changeScene([] { return new GameScene(); }, Transitions::FADE);
     }
 }
 
@@ -360,7 +507,9 @@ void TitleScene::deinit() {
 #endif
 }
 
-Scene* MainMenuScene::previousScene() { return new TitleScene(); }
+std::function<Scene*()> MainMenuScene::previousScene() {
+    return [] { return new TitleScene(); };
+}
 
 void ConfirmSaveScene::init() {
     clearSprites(128);
@@ -432,7 +581,7 @@ void ConfirmSaveScene::draw() {
 }
 
 void ConfirmSaveScene::update() {
-    canDraw = 1;
+    canDraw = true;
     key_poll();
 
     cursorFloat += 6;
@@ -483,6 +632,9 @@ bool ConfirmSaveScene::control() {
 
             checkCustomSkins();
 
+            if (type == 1)
+                exportAllSkinFiles();
+
             saveSavefile();
         }
 
@@ -490,7 +642,16 @@ bool ConfirmSaveScene::control() {
         setFullscreen(savefile->settings.fullscreen);
 #endif
 
-        changeScene(new MainMenuScene(), Transitions::FADE);
+#ifdef ANDROID
+        setLayout();
+#endif
+
+#ifdef GBA
+        sleep_combo = get_sleep_combo(savefile->settings.sleep.sleepWakeCombo);
+        initRumbleCart();
+#endif
+
+        changeScene([] { return new MainMenuScene(); }, Transitions::FADE);
 
         return true;
     } else if (key_hit(k.cancel)) {
@@ -498,13 +659,14 @@ bool ConfirmSaveScene::control() {
 
         switch (type) {
         case 0:
-            changeScene(new SettingsScene(), Transitions::FADE);
+            changeScene([] { return new SettingsScene(); }, Transitions::FADE);
             break;
         case 1:
-            changeScene(new EditorScene(), Transitions::FADE);
+            changeScene([] { return new EditorScene(); }, Transitions::FADE);
             break;
         case 2:
-            changeScene(new ColorSelectorScene(), Transitions::FADE);
+            changeScene([] { return new ColorSelectorScene(); },
+                        Transitions::FADE);
             break;
         }
 
@@ -521,121 +683,99 @@ void ConfirmSaveScene::deinit() {
 #endif
 }
 
-void ConfirmEmuScene::init() {
-    clearSprites(128);
-    showSprites(128);
+std::string MainMenuScene::getDescription() {
+    if (!donationVisible)
+        return "";
 
-    clearSpriteTiles(256, 12 * 2, 1);
-    for (int i = 0; i < 2; i++)
-        wordSprites[i].setup(i, 64 + i * 3, 256 + i * 12, false);
-
-    clearTilemap(29);
-    naprint("Are you on an emulator?", 40, 56);
-
-    wordSprites[0].setText("I AM");
-    wordSprites[0].show(48, 104, 14);
-
-    wordSprites[1].setText("I AM NOT");
-    wordSprites[1].show(120, 104, 14);
-
-    // backgroundGrid
-    setTiles(26, 0, 32 * 32,
-             tileBuild(35 * (!savefile->settings.lightMode), false, false, 0));
-
-    setTiles(27, 0, 32 * 32, tileBuild(34, false, false, 0));
-
-    lengths[0] = wordSprites[0].width;
-    lengths[1] = wordSprites[1].width;
-
-    pos[0] = 48 + lengths[0] / 2;
-    pos[1] = 120 + lengths[1] / 2;
-
-    loadSpriteTiles(16 * 7, blockSprite, 1, 1);
-    for (int i = 0; i < 2; i++) {
-        cursorSprites[i] = &obj_buffer[1 + i];
-        sprite_set_attr(cursorSprites[i], ShapeSquare, 0, 7 * 16, 5, 1);
-        sprite_enable_affine(cursorSprites[i], i, true);
-        sprite_hide(cursorSprites[i]);
-    }
-
-    enableBlend((0b101110 << 8) + (1 << 6) + (1 << 3));
+    return "Thank you for playing Apotris! If you're enjoying the game, "
+           "please consider donating! (Press " +
+           selectHint + ")";
 }
 
-bool ConfirmEmuScene::control() {
-    MenuKeys k = savefile->settings.menuKeys;
-
-    if (key_hit(k.left) || key_hit(k.right)) {
-        cancel = !cancel;
-        sfx(SFX_MENUMOVE);
-    }
-
-    if (key_hit(k.confirm)) {
+bool MainMenuScene::control() {
+    if (donationVisible && key_hit(KEY_SELECT)) {
         sfx(SFX_MENUCONFIRM);
-#ifdef GBA
-        if (!cancel) {
-            inaccurateEmulator = detect_inaccurate_emulator();
-        }
-        setUpLinkUniversal(!cancel);
-        emulatorPrompted = true;
-#endif
-        changeScene(new MultBattleScene(), Transitions::FADE);
-    } else if (key_hit(k.cancel)) {
-        sfx(SFX_MENUCANCEL);
-        changeScene(new MainMenuScene(), Transitions::FADE);
+        changeScene([] { return new DonateLinkScene(true); },
+                    Transitions::FADE);
+        return true;
     }
-
-    return false;
+    return SimpleListScene::control();
 }
 
-void ConfirmEmuScene::draw() {
-    fallingBlocks();
-#ifdef N3DS
-    // Scroll falling blocks to top of screen when in 1x scale:
-    setLayerScroll(2, 0, 40);
-#endif
+void MainMenuScene::draw() {
+    SimpleListScene::draw();
 
-    int offset = (sinLut(cursorFloat) * 2) >> 12;
-    FIXED scale = float2fx((1.0 - ((float)0.1 * offset)));
+#ifndef GBA
+    if (!donationVisible)
+        return;
 
-    const int y = 104;
-
+    const int width = (savefile->settings.aspectRatio == 0) ? 240 : 214;
+    const int left = (240 - width) / 2;
     for (int i = 0; i < 2; i++) {
-        sprite_unhide(cursorSprites[i], 0);
-        sprite_enable_affine(cursorSprites[i], i, true);
-        sprite_set_size(cursorSprites[i], scale, i);
+        sprite_unhide(mageSprites[i], ATTR0_AFF);
+        sprite_set_pos(mageSprites[i], left - 20 + i * (width + 12),
+                       scrollTextY() - 26);
+    }
+    showSprites(128);
+#endif
+}
 
-        int x = pos[cancel] -
-                ((lengths[cancel] + 8) / 2 + offset + 4) * ((i) ? -1 : 1) - 8;
-
-        sprite_set_pos(cursorSprites[i], x, y - 5);
+void MainMenuScene::update() {
+    if (!donationVisible && !updateAvailable.empty() &&
+        !showingUpdateNotification) {
+        wordSprites[10]->setText("Update available: " + updateAvailable);
+        const int offset = 13 * savefile->settings.aspectRatio;
+        wordSprites[10]->show(offset, 0, 14);
+        wordSprites[11]->show(12 * 8 + offset, 0, 14);
+        showingUpdateNotification = true;
     }
 
-    wordSprites[0].show(48, 104, 14 + (cancel == 0));
-    wordSprites[1].show(120, 104, 14 + (cancel == 1));
+    SimpleListScene::update();
 
-    showSprites(128);
-}
+    if (donationVisible) {
+        std::string hint = getStringFromKey(KEY_SELECT);
+        if (hint != selectHint) {
+            selectHint = hint;
+            refreshText = true;
+        }
 
-void ConfirmEmuScene::update() {
-    canDraw = true;
-    key_poll();
-
-    cursorFloat += 6;
-    if (cursorFloat >= 512)
-        cursorFloat = 0;
-
-    control();
-}
-
-void ConfirmEmuScene::deinit() {
-    clearText();
-    clearSmallText();
-    resetSmallText();
+#ifndef GBA
+        if (++mageTimer >= 8) {
+            mageTimer = 0;
+            mageFrame = (mageFrame + 1) % 8;
+            loadSpriteTiles(816, mage_tiles_bin + mageFrame * 8 * 32, 2, 4);
+        }
+#endif
+    }
 }
 
 void MainMenuScene::init() {
     path.clear();
+    donationVisible = savefile->stats.timePlayed > 10 * 60 * 60 * 60 &&
+                      !savefile->donationDismissed;
+
+    if (donationVisible)
+        selectHint = getStringFromKey(KEY_SELECT);
+
     SimpleListScene::init();
+
+#ifndef GBA
+    if (donationVisible) {
+        for (int i = 0; i < 16; i++)
+            previousMagePalette[i] = getPaletteColor(12 + 16, i);
+
+        loadPalette(12 + 16, 0, mage_pal_bin, mage_pal_bin_size / 2);
+        loadSpriteTiles(816, mage_tiles_bin, 2, 4);
+
+        for (int i = 0; i < 2; i++) {
+            mageSprites[i] = &obj_buffer[15 + i];
+            sprite_set_attr(mageSprites[i], ShapeTall, 2, 816, 12, 0);
+            sprite_enable_affine(mageSprites[i], i + 2, true);
+            sprite_set_size(mageSprites[i], float2fx(1), i + 2);
+            sprite_hide(mageSprites[i]);
+        }
+    }
+#endif
 
 #if defined(PC) || defined(WEB)
     if (lastInputType == InputType::CONTROLLER)
@@ -662,30 +802,40 @@ void MainMenuScene::init() {
     aprints(move, 1 + offset, 18, 2);
     aprints(confirm, 30 * 8 - confirm.size() * 4 - offset, 11, 2);
     aprints(cancel, 30 * 8 - cancel.size() * 4 - offset, 18, 2);
-
 #endif
 
 #ifdef GBA
-    if (!rumbleInitialized && savefile->settings.rumble) {
-        naprint("Reboot to enable rumble.", 4, 4);
+    if (!gbpChecked && savefile->settings.gameBoyPlayerSupport) {
+        naprint("Reboot to enable GBP Rumble!", 4, 4);
     }
 #endif
 }
 
 void MainMenuScene::deinit() {
-    SimpleListScene::deinit();
-
     resetSmallText();
     clearText();
 }
 
+MainMenuScene::~MainMenuScene() {
+    if (donationVisible && !savefile->donationDismissed) {
+        savefile->donationDismissed = 1;
+        saveSavefile();
+    }
+#ifndef GBA
+    if (donationVisible)
+        loadPalette(12 + 16, 0, previousMagePalette, 16);
+#endif
+}
+#endif
+
 void initFallingBlocks() { memset16(backgroundArray, 0, 30 * (bgGridHeight)); }
 
+#ifndef MULTIBOOT
 void checkCustomSkins() {
-    for (int i = 0; i < MAX_CUSTOM_SKINS; i++) {
+    for (auto& customSkin : savefile->customSkins) {
         bool changed = false;
 
-        int* skin = (int*)&savefile->customSkins[i].board;
+        int* skin = (int*)&customSkin.board;
         int* defaultSkin = (int*)sprite1tiles_bin;
 
         int sum = 0;
@@ -700,7 +850,7 @@ void checkCustomSkins() {
             defaultSkin++;
         }
 
-        skin = (int*)&savefile->customSkins[i].smallBoard;
+        skin = (int*)&customSkin.smallBoard;
         defaultSkin = (int*)mini[0];
 
         for (int count = (sizeof(TILE)) / 4; count; count--) {
@@ -714,6 +864,7 @@ void checkCustomSkins() {
         }
 
         // only set to changed if the skin is non-empty
-        savefile->customSkins[i].changed = changed && sum;
+        customSkin.changed = changed && sum;
     }
 }
+#endif

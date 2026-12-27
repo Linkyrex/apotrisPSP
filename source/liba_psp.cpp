@@ -14,6 +14,7 @@
 #include <pspkernel.h>
 
 #include "def.h"
+#include "scenario.hpp"
 #include "psp_music_table.h"
 
 PSP_MODULE_INFO("Apotris PSP", PSP_MODULE_USER, 1, 0);
@@ -173,6 +174,13 @@ void toggleRendering(bool enabled) { renderEnabled = enabled; }
 void initRumble() {}
 void rumbleStart(int) {}
 void rumbleStop() {}
+void rumbleOutput(uint16_t) {}
+
+std::string getSongName(int song) {
+    static const char* const names[] = PSP_MUSIC_NAMES;
+    if (song < 0 || song >= PSP_MUSIC_COUNT) return "Unknown";
+    return names[song];
+}
 
 void loadSavefile() {
     if (!savefile) savefile = new Save();
@@ -181,6 +189,8 @@ void loadSavefile() {
 }
 
 void saveSavefile() {
+    if (scenarioSuppressSave()) return;
+
     mkdir(kSaveDirectory, 0777);
     std::ofstream output(kSavePath, std::ios::binary | std::ios::out | std::ios::trunc);
     if (!output || !savefile) return;

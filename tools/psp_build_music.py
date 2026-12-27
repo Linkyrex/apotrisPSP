@@ -78,6 +78,8 @@ def main():
         for offset, length, name in table:
             out.write(f"    {{{offset}, {length}}}, /* {name} */\n")
         out.write("};\n\n")
+        names = ", ".join(f'"{name}"' for _, _, name in table)
+        out.write(f"#define PSP_MUSIC_NAMES {{{names}}}\n")
         out.write(f"#define PSP_MUSIC_MENU_LIST {{{', '.join(map(str, menu))}}}\n")
         out.write(f"#define PSP_MUSIC_GAME_LIST {{{', '.join(map(str, game))}}}\n")
 

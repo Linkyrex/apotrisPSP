@@ -3,6 +3,7 @@
 #include "def.h"
 #include "scene.hpp"
 
+#ifndef MULTIBOOT
 class ColorSelectorScene : public Scene {
 private:
     int das = 0;
@@ -21,13 +22,14 @@ private:
     void leave();
 
 public:
+    bool suspendsMatchmaking() const override { return true; }
     void draw();
     void update();
     bool control();
     void init();
     void deinit();
 
-    Scene* previousScene() { return new TitleScene(); };
+    std::function<Scene*()> previousScene() { return []{ return new TitleScene(); }; };
 
     ColorSelectorScene() {}
     ~ColorSelectorScene() { deinit(); }
@@ -114,14 +116,16 @@ private:
     void drawText();
 
 public:
+    bool suspendsMatchmaking() const override { return true; }
     void draw();
     void update();
     bool control();
     void init();
     void deinit();
 
-    Scene* previousScene() { return new ColorSelectorScene(); };
+    std::function<Scene*()> previousScene() { return []{ return new ColorSelectorScene(); }; };
 
     ColorEditorScene(int paletteIndex) { this->paletteIndex = paletteIndex; }
     ~ColorEditorScene() { deinit(); }
 };
+#endif
