@@ -113,7 +113,8 @@ void createTextures() {
         const Rgb c = i < 7 ? theme().piece[i] : theme().garbage;
         for (int s = 0; s < kSizes; s++) {
             if (blocks[s][i]) SDL_DestroyTexture(blocks[s][i]);
-            blocks[s][i] = makeBlock(kBlockSizes[s], c, skin, config.style != psp::kStyleFull);
+            blocks[s][i] = makeBlock(kBlockSizes[s], c, skin, config.style != psp::kStyleFull &&
+                                            !(config.style == psp::kStyleCustom && config.fullSkin));
         }
         for (int big = 0; big < 2; big++) {
             if (ghosts[big][i]) SDL_DestroyTexture(ghosts[big][i]);

@@ -1,6 +1,7 @@
 #ifdef PSP
 #include "psp_config.h"
 
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <sys/stat.h>
@@ -153,7 +154,9 @@ Config& config() {
     defaults();
     if (std::FILE* f = std::fopen(kPath, "rb")) {
         Config read;
-        if (std::fread(&read, sizeof(read), 1, f) == 1 && !std::memcmp(read.magic, "APS", 3)) {
+        std::memset(&read, 0, sizeof(read));
+        if (std::fread(&read, 1, sizeof(read), f) >= offsetof(Config, fullSkin) &&
+            !std::memcmp(read.magic, "APS", 3)) {
             const int version = read.magic[3] - '0';
             // Metris was the default in version 1; Custom was style 5 before 3.
             if (version == 1 && read.theme == 0) read.theme = kNeon;

@@ -28,6 +28,9 @@ struct Config {
     uint8_t buttonsAdded;        // Square and L were added to an older save once
     uint8_t colours[kColourSlots][3];
     uint8_t skin[kSkinSize][kSkinSize]; // 0 empty, 1 base, 2 light, 3 shine, 4 dark, 5 edge
+    // Added later: a shorter, older file leaves these zero.
+    uint8_t fullSkin;    // the own skin is edge to edge, like Full
+    uint8_t handPainted; // it has been painted on since it was copied
 };
 
 Config& config();

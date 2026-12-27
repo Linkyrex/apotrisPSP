@@ -232,9 +232,9 @@ void SettingsScreen::build() {
         break;
     case kLook: {
         rows = {
-            look("Theme", "Colors of the whole game. Custom is yours; Apotris has the original colors.", c.theme, psp::themeCount(),
+            look("Color theme", "Colors of the whole game. Custom is your own; Apotris has the original ones.", c.theme, psp::themeCount(),
                  [](int i) { return std::string(psp::themeAt(i).name); }),
-            look("Block style", "Shape of the blocks. Custom is the one you paint.", c.style, psp::kStyleCount,
+            look("Skin", "Shape of the blocks. Custom is your own, made in the skin editor.", c.style, psp::kStyleCount,
                  [](int i) { return std::string(psp::styleName(i)); }),
             look("Ghost piece", "The shadow that shows where the piece will land.", c.ghost, psp::kGhostCount,
                  [](int i) {
@@ -249,7 +249,7 @@ void SettingsScreen::build() {
             element("Clear messages", "Words such as double or combo after clearing lines.", new ClearTextElement()),
             element("Show FPS", "Frames per second in the corner.", new FPSElement()),
             button("Edit colors", "Mix your own piece and background colors.", [this] { open([]() -> Scene* { return pspColourScreen(true); }); }),
-            button("Edit block skin", "Paint your own block, pixel by pixel.", [this] { open([]() -> Scene* { return pspSkinScreen(true); }); }),
+            button("Edit skin", "Make your own skin: copy one and paint on it.", [this] { open([]() -> Scene* { return pspSkinScreen(true); }); }),
         };
         break;
     }
@@ -505,29 +505,32 @@ public:
         PspScreen::init();
         psp::Config& c = psp::config();
         previous = c.style;
-        if (!c.ownSkin) { // start from the block in use
-            if (c.style != psp::kStyleCustom) psp::skinFromStyle(c.skin, c.style);
+        painted = c.handPainted;
+        if (!c.ownSkin) { // start from the skin in use
+            source = c.style == psp::kStyleCustom ? 0 : c.style;
+            copy(source);
         }
-        c.style = psp::kStyleCustom;
-        psp::lookChanged();
+        show(psp::kStyleCustom);
     }
 
     void render() override {
         static const char* const kShades[] = {"Empty", "Color", "Light", "Shine", "Shadow", "Edge"};
         const psp::Theme& t = theme();
         psp::Config& c = psp::config();
-        header("Block editor: your own style");
-        constexpr int x0 = 20, y0 = 34, cell = 16;
+        header("Skin editor: your own skin");
+        constexpr int x0 = 20, y0 = 32, cell = 16;
         psp::fill(x0 - 2, y0 - 2, psp::kSkinSize * cell + 3, psp::kSkinSize * cell + 3, t.well);
         for (int y = 0; y < psp::kSkinSize; y++)
             for (int x = 0; x < psp::kSkinSize; x++)
                 psp::fill(x0 + x * cell, y0 + y * cell, cell - 1, cell - 1,
                           c.skin[y][x] ? psp::skinColour(t.piece[5], c.skin[y][x]) : t.line);
-        const int cx = x0 + column * cell, cy = y0 + line * cell;
-        psp::fill(cx - 2, cy - 2, cell + 3, 2, t.value);
-        psp::fill(cx - 2, cy + cell - 1, cell + 3, 2, t.value);
-        psp::fill(cx - 2, cy, 2, cell - 1, t.value);
-        psp::fill(cx + cell - 1, cy, 2, cell - 1, t.value);
+        if (line < psp::kSkinSize) {
+            const int cx = x0 + column * cell, cy = y0 + line * cell;
+            psp::fill(cx - 2, cy - 2, cell + 3, 2, t.value);
+            psp::fill(cx - 2, cy + cell - 1, cell + 3, 2, t.value);
+            psp::fill(cx - 2, cy, 2, cell - 1, t.value);
+            psp::fill(cx + cell - 1, cy, 2, cell - 1, t.value);
+        }
 
         psp::drawText(kCaption, "PAINT  (L / R)", 232, 34, t.label);
         for (int i = 0; i < 6; i++) {
@@ -537,51 +540,68 @@ public:
             psp::drawText(kRow, kShades[i], 258, y, i == shade ? t.value : t.label);
         }
         preview(348, 40);
-        psp::centredText(kCaption,
-                         confirm ? "Press START again to replace your block."
-                                 : "START: begin again from " + std::string(psp::styleName(next)),
-                         240, 234, t.value);
-        footer("D-pad: move    Cross: paint    Square: erase    Circle: save and back");
+
+        const bool onRow = line == psp::kSkinSize;
+        if (onRow) {
+            psp::fill(16, 228, 312, 24, t.highlight);
+            psp::fill(16, 228, 3, 24, t.accent);
+        }
+        const psp::Rgb ink = onRow ? t.value : t.label;
+        psp::drawText(kRow, "Copy from", 30, 231, ink);
+        psp::drawText(kRow, std::string("<  ") + psp::styleName(source) + "  >", 130, 231, ink);
+        if (onRow)
+            psp::drawText(kCaption, confirm ? "Cross again: replace" : "Cross: copy", 340, 234, t.value);
+        footer(onRow ? "Left / Right: choose a skin    Cross: copy it here    Circle: save and back"
+                     : "D-pad: move    Cross: paint    Square: erase    Circle: save and back");
     }
 
 protected:
     void input() override {
         psp::Config& c = psp::config();
-        if (up) line = (line + psp::kSkinSize - 1) % psp::kSkinSize;
-        if (down) line = (line + 1) % psp::kSkinSize;
-        if (left) column = (column + psp::kSkinSize - 1) % psp::kSkinSize;
-        if (right) column = (column + 1) % psp::kSkinSize;
+        constexpr int kLines = psp::kSkinSize + 1; // the canvas and "Copy from"
+        if (up || down) {
+            line = (line + (down ? 1 : kLines - 1)) % kLines;
+            confirm = false;
+            show(line == psp::kSkinSize ? source : psp::kStyleCustom); // preview it
+        }
         if (key_hit(KEY_L)) shade = (shade + 5) % 6;
         if (key_hit(KEY_R)) shade = (shade + 1) % 6;
-        const bool paint = key_is_down(KEY_A), erase = key_is_down(KEY_SQUARE);
-        if (paint || erase) {
-            const uint8_t v = erase ? 0 : shade;
-            if (c.skin[line][column] != v) {
-                c.skin[line][column] = v;
-                templated = false;
-                use();
-            }
-        }
-        if (key_hit(KEY_START)) {
-            // A painted block is only replaced on the second press.
-            if (c.ownSkin && !confirm && !templated) {
-                confirm = true;
-            } else {
-                psp::skinFromStyle(c.skin, next);
-                next = (next + 1) % psp::kStyleCustom;
+        const bool erase = key_is_down(KEY_SQUARE);
+        if (line == psp::kSkinSize) {
+            const int dir = right - left;
+            if (dir) {
+                source = (source + dir + psp::kStyleCustom) % psp::kStyleCustom;
                 confirm = false;
-                use();
-                templated = true;
+                show(source);
+                sfx(SFX_MENUMOVE);
             }
-            sfx(SFX_MENUCONFIRM);
-        } else if (up || down || left || right || paint || erase) {
-            confirm = false;
+            if (key_hit(KEY_A)) {
+                // A hand-painted skin is only replaced on the second press.
+                if (painted && !confirm) {
+                    confirm = true;
+                } else {
+                    copy(source);
+                    confirm = painted = false;
+                    use();
+                    show(psp::kStyleCustom);
+                }
+                sfx(SFX_MENUCONFIRM);
+            }
+        } else {
+            if (left) column = (column + psp::kSkinSize - 1) % psp::kSkinSize;
+            if (right) column = (column + 1) % psp::kSkinSize;
+            if (key_is_down(KEY_A) || erase) {
+                const uint8_t v = erase ? 0 : shade;
+                if (c.skin[line][column] != v) {
+                    c.skin[line][column] = v;
+                    painted = true;
+                    c.handPainted = 1;
+                    use();
+                }
+            }
         }
         if (key_hit(KEY_B) && !erase) {
-            if (!changed) {
-                c.style = previous;
-                psp::lookChanged();
-            }
+            show(changed ? psp::kStyleCustom : previous);
             psp::saveConfig();
             sfx(SFX_MENUCANCEL);
             changeScene(previousScene(), Transitions::FADE);
@@ -589,8 +609,19 @@ protected:
     }
 
 private:
-    int column = 5, line = 5, shade = 1, next = 0, previous = 0;
-    bool fromSettings, changed = false, confirm = false, templated = false;
+    int column = 5, line = 5, shade = 1, source = 0, previous = 0;
+    bool fromSettings, changed = false, confirm = false, painted = false;
+    static void show(int style) {
+        if (psp::config().style == style) return;
+        psp::config().style = style;
+        psp::lookChanged();
+    }
+    static void copy(int style) {
+        psp::Config& c = psp::config();
+        psp::skinFromStyle(c.skin, style);
+        c.fullSkin = style == psp::kStyleFull;
+        c.handPainted = 0;
+    }
     void use() {
         changed = true;
         psp::config().ownSkin = 1;
