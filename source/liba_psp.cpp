@@ -197,17 +197,20 @@ void loadSavefile() {
     std::ifstream input(kSavePath, std::ios::binary | std::ios::in);
     if (input) input.read(reinterpret_cast<char*>(savefile), sizeof(Save));
 
-    // Saves written before L was a second hold button: add it if L is free.
+    // One-time changes to older saves: L also holds, and turning left is Square
+    // only (Circle is just "back" in menus). Rebinding afterwards sticks.
     GameKeys& k = savefile->settings.keys;
-    uint32_t bound = 0;
-    for (int key : {k.moveLeft, k.moveRight, k.rotateCCW, k.rotateCW,
-                    k.rotate180, k.softDrop, k.hardDrop, k.zone})
-        bound |= buttonsOf(key);
-    if (!psp::config().buttonsAdded) {
-        if (k.hold == KEY_R && !(bound & KEY_L)) k.hold |= KEY_L;
-        // Likewise Square as a second button for turning left.
-        if (k.rotateCCW == KEY_B && !(bound & KEY_SQUARE)) k.rotateCCW |= KEY_SQUARE;
-        psp::config().buttonsAdded = 1;
+    if (psp::config().buttonsAdded < 2) {
+        uint32_t bound = 0;
+        for (int key : {k.moveLeft, k.moveRight, k.rotateCW, k.rotate180,
+                        k.softDrop, k.hardDrop, k.zone})
+            bound |= buttonsOf(key);
+        if (!psp::config().buttonsAdded && k.hold == KEY_R && !(bound & KEY_L))
+            k.hold |= KEY_L;
+        if ((k.rotateCCW == KEY_B || k.rotateCCW == (int)(KEY_B | KEY_SQUARE)) &&
+            !((bound | buttonsOf(k.hold)) & KEY_SQUARE))
+            k.rotateCCW = KEY_SQUARE;
+        psp::config().buttonsAdded = 2;
         psp::saveConfig();
     }
 }

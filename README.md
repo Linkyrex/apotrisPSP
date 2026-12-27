@@ -58,7 +58,8 @@ Saves are written to `PSP/SAVEDATA/APOTRIS/`.
 |---|---|
 | D-pad, analog stick | move |
 | Cross | confirm, rotate right |
-| Circle | back, rotate left (Square too) |
+| Square | rotate left |
+| Circle | back |
 | L or R | hold |
 | Start | pause |
 

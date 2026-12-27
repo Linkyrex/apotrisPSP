@@ -307,6 +307,7 @@ void SettingsScreen::input() {
                 if (!keys[i]) keys[i] = UNBOUND;
             }
             keys[waiting] = key;
+            saveSavefile(); // at once: HOME must not lose it
         }
         waiting = -1;
         sfx(SFX_MENUCONFIRM);

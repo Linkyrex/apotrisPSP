@@ -302,7 +302,7 @@ GameKeys getDefaultGameKeys() {
     };
 
 #ifdef PSP
-    k.rotateCCW |= KEY_SQUARE;
+    k.rotateCCW = KEY_SQUARE; // Circle stays "back"
 #endif
 #if defined(GBA) || defined(N3DS) || defined(PSP)
     k.hold |= KEY_L;
